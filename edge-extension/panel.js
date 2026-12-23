@@ -1,0 +1,157 @@
+/* panel.js - TTS control panel for options/popup pages */
+(function () {
+  'use strict';
+  if (!window.chrome || !chrome.runtime || !chrome.runtime.id) return;
+  if (document.getElementById('ttsp')) return;
+  var $ = function (tag, txt, cls) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (txt != null) e.textContent = txt;
+    return e;
+  };
+  var css = $('style',
+    '#ttsp{font:13px/1.5 system-ui;border:1px solid #8795a755;border-radius:12px;margin:8px 0 16px;padding:12px;overflow-wrap:anywhere;text-align:left}' +
+    '#ttsp .ttsp-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0}' +
+    '#ttsp h2,#ttsp h3{font-size:1.1em;margin:0}#ttsp summary{cursor:pointer;font-weight:600;padding:5px 0}' +
+    '#ttsp button,#ttsp select,#ttsp input[type=number]{font:inherit;border:1px solid #8795a799;border-radius:6px;background:transparent;color:inherit;max-width:100%;padding:4px 8px}' +
+    '#ttsp button:enabled{cursor:pointer}#ttsp button:enabled:hover{background:#7089c326}#ttsp button:disabled{opacity:.5}#ttsp li span{flex:1 1 160px}#ttsp ul{max-height:190px;overflow:auto}#ttsp option{background:Canvas;color:CanvasText}#ttsp ul{list-style:none;margin:4px 0;padding:0}' +
+    '#ttsp .ttsp-warn{color:light-dark(#9b321b,#ffa38f)}#ttsp .ttsp-dim{opacity:.6}');
+  document.head.appendChild(css);
+
+  var sec = $('section', null); sec.id = 'ttsp';
+  var main = document.querySelector('main') || document.body;
+  main.insertBefore(sec, main.querySelector('.page-header, .header')?.nextSibling || main.firstChild);
+  sec.append($('h2', 'Shared reading'));
+
+  var conn = $('div', 'Connecting...', 'ttsp-row'); conn.setAttribute('role', 'status'); sec.append(conn);
+  var setup = $('details');
+  setup.append($('summary','Set up the Windows helper'),
+    $('p','Run this in PowerShell from the repository folder, then choose Retry. Each distinct extension ID needs setup once. Close other readers before updating the helper.'));
+  var browser = navigator.userAgent.includes('Edg/') ? 'Edge' : 'Chrome';
+  var command = 'powershell.exe -NoProfile -File .\\native-host\\install.ps1 -Browser ' + browser + ' -ExtensionId ' + chrome.runtime.id;
+  var copy = mk('Copy setup command', async function () {
+    try { await navigator.clipboard.writeText(command); copy.textContent = 'Copied'; }
+    catch { copy.textContent = 'Select and copy the command above'; }
+  });
+  setup.append($('code',command), $('br'), copy);
+  sec.append(setup);
+
+  var port = null;
+  var send = function (msg) { if (port) port.postMessage(msg); };
+  function mk(label, fn) {
+    var b = $('button', label); b.type = 'button';
+    b.addEventListener('click', fn); return b;
+  };
+
+  var g = $('div', null, 'ttsp-row');
+  var bPause = mk('Pause', function () { send({ op: 'pause' }); });
+  var bResume = mk('Resume', function () { send({ op: 'resume' }); });
+  var bStop = mk('Stop', function () { send({ op: 'stop' }); });
+  var bSkip = mk('Skip', function () { send({ op: 'skip' }); });
+  var bRetry = mk('Retry', function () { send({ op: 'retry' }); });
+  var recover = mk('Confirm lost reader is silent', function () {
+    if (confirm('Only recover if the lost reader has stopped making sound. Playback will stay paused until you resume or play an item.')) {
+      send({op:'confirmSilent'});
+    }
+  });
+  recover.hidden = true;
+  g.append(bPause, bResume, bStop, bSkip, bRetry, recover);
+  sec.append(g);
+
+  var profLine = $('div');
+  var indRow = $('label', null, 'ttsp-row');
+  var ind = $('input'); ind.type = 'checkbox';
+  var indLabel = $('span', 'Independent mode for this profile');
+  indRow.append(ind, indLabel);
+  var warn = $('div', '', 'ttsp-warn');
+  ind.addEventListener('change', function () {
+    send({ op: 'independent', enabled: ind.checked });
+    warn.textContent = ind.checked ? 'Warning: independent profiles may play audio over each other.' : '';
+  });
+  sec.append(indRow, warn);
+
+  var det = $('details'); det.append($('summary', 'Playback & notifications'), profLine, indRow, warn); sec.append(det);
+  var dirty = false;
+  det.addEventListener('input', function (e) { if (e.target !== ind) dirty = true; });
+  var selMode = document.createElement('select'), selAlert = document.createElement('select');
+  ['continue', 'queue', 'interrupt'].forEach(function (m) { selMode.add(new Option({continue:'Keep reading · leave others unread',queue:'Queue in completion order',interrupt:'Switch at the next sentence'}[m], m)); });
+  ['none', 'chime', 'name', 'preview', 'summary'].forEach(function (a) { selAlert.add(new Option({none:'None',chime:'Short chime',name:'Speak chat name',preview:'Chat name and preview',summary:'Chat name and local summary'}[a], a)); });
+  selMode.id = 'ttsp-mode'; selAlert.id = 'ttsp-alert';
+  var numWords = $('input'); numWords.type = 'number'; numWords.min = '10'; numWords.max = '100'; numWords.step = '1'; numWords.id = 'ttsp-words';
+  var chkResume = $('input'); chkResume.type = 'checkbox'; chkResume.id = 'ttsp-resume';
+  var mkRow = function (lab, ctrl) {
+    var l = $('label', null, 'ttsp-row');
+    var s = $('span', lab); s.setAttribute('for', ctrl.id); l.append(s, ctrl); return l;
+  };
+  det.append(mkRow('Mode', selMode), mkRow('Alert', selAlert), mkRow('Words (10-100)', numWords), mkRow('Return after an interruption', chkResume),
+    $('p', 'Queue and switch modes read new replies automatically. A waiting reply takes priority over another loop. In keep-reading mode, Auto-read controls idle starts.'),
+    $('p', 'Summary shares up to 4,000 characters with an already loaded LM Studio model on this PC (port 1234). If unavailable, the reader uses the preview.'));
+  var bSave = mk('Save settings', function () {
+    dirty = false;
+    send({ op: 'settings', mode: selMode.value, alert: selAlert.value, words: Math.min(100, Math.max(10, parseInt(numWords.value, 10) || 20)), resume: chkResume.checked });
+  });
+  det.append(bSave);
+
+  var activeLine = $('div'); sec.append(activeLine);
+  var listTitle = $('h3', 'Reading list'); sec.append(listTitle);
+  var list = $('ul'); sec.append(list);
+
+  var setIfBlur = function (el, v, prop) {
+    if (document.activeElement !== el) el[prop || 'value'] = v;
+  };
+
+  function render(msg) {
+    if (!msg || msg.op !== 'state') return;
+    var online = msg.health === 'online';
+    conn.textContent = online ? 'Connected across profiles' : msg.health;
+    conn.className = online ? 'ttsp-row' : 'ttsp-row ttsp-warn';
+    profLine.textContent = 'This profile · ' + (msg.profile || '').slice(0,8);
+    ind.checked = !!msg.independent;
+    warn.textContent = ind.checked ? 'Independent profiles may speak at the same time. Shared notifications and controls are off.' : '';
+    var s = msg.state || {};
+    if (!dirty && online) {
+      setIfBlur(selMode, s.mode); setIfBlur(selAlert, s.alert);
+      setIfBlur(numWords, s.words); setIfBlur(chkResume, s.resume, 'checked');
+    }
+    [selMode,selAlert,numWords,chkResume,bSave].forEach(function (c) { c.disabled = !online; });
+    var blocked = !online || s.blocked;
+    bPause.disabled = blocked || s.paused;
+    bResume.disabled = blocked || !s.paused;
+    bStop.disabled = !online; bSkip.disabled = blocked || !s.active;
+    bRetry.hidden = online || ind.checked;
+    setup.hidden = online || ind.checked;
+    recover.hidden = !s.blocked || !!s.active?.online;
+    ind.disabled = !!s.blocked || s.active?.profile === msg.profile;
+    if (ind.disabled) warn.textContent = 'Stop the current reader before changing profiles.';
+    var describe = function (it) {
+      return it.label + ' · ' + (it.profile === msg.profile ? 'here' : it.profile.slice(0,8)) +
+        ' · tab ' + it.tab + (it.online ? '' : ' · offline');
+    };
+    activeLine.textContent = s.active ? (s.kind === 'alert' ? 'Announcing ' : 'Reading ') + describe(s.active) : '';
+    if (s.paused) activeLine.textContent += ' Paused';
+    if (s.blocked) activeLine.textContent += ' Waiting for the previous reader to stop.';
+    list.replaceChildren();
+    (s.items || []).forEach(function (it) {
+      var li = $('li', null, 'ttsp-row');
+      li.append($('span', describe(it) + ' · ' + it.status));
+      var p = mk(it.status === 'interrupted' ? 'Resume' : 'Play', function () { send({ op: 'play', id: it.id }); }); p.disabled = blocked || !it.online || it.status === 'playing';
+      var f = mk('Focus', function () { send({ op: 'focus', id: it.id }); }); f.disabled = !it.online;
+      var d = mk('Dismiss', function () { send({ op: 'dismiss', id: it.id }); }); d.disabled = !online || it.id === s.active?.id;
+      li.append(p, f, d);
+      list.append(li);
+    });
+    if (!s.items || !s.items.length) list.append($('li', 'No replies waiting.'));
+  }
+
+  function connect() {
+    port = chrome.runtime.connect({ name: 'tts-panel' });
+    port.onMessage.addListener(render);
+    port.onDisconnect.addListener(function () {
+      port = null;
+      conn.textContent = 'Disconnected - retrying...';
+      setTimeout(connect, 2000);
+    });
+    send({ op: 'get' });
+  }
+  connect();
+})();

@@ -47,3 +47,4 @@ captures/raw/
 
 # sanitized oracle fixtures are an exception to the blanket *.html ignore above
 !fixtures/**/*.html
+/native-host/bin/

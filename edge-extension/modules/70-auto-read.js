@@ -23,6 +23,7 @@
             this.autoReadBusUnsubscribe = ns.observerBus.subscribeExchanges({
                 name: 'auto-read',
                 onExchangeChange: ({ exchanges: touchedExchanges }) => {
+                    if (this.coordinated?.()) return this.channel.changed();
                     if (!this.CONFIG.AUTO_READ_NEW_MESSAGES) return;
                     if (this.continuousReadingActive || this.ttsActive || this.isNavigating || this.navKeyHeld) return;
 
@@ -337,6 +338,7 @@
         },
 
         startAutoReadFromLatestAssistant() {
+            if (this.coordinated?.()) return;
             if (!this.CONFIG.AUTO_READ_NEW_MESSAGES) return;
             if (this.continuousReadingActive || this.ttsActive || this.isNavigating || this.navKeyHeld) return;
 
@@ -423,6 +425,16 @@
 
         loopToTop() {
             if (!this.continuousReadingActive) return;
+            if (this.coordinated?.()) {
+                const node = this.channel.refs.get(this.channel.grant?.item.id)?.node;
+                const target = node && this.resolveAutoReadStartForMessage(node);
+                if (node && !target) return this.stopTTS(false);
+                const index = target?.paragraphIndex ?? 0, offset = target?.startCharIndex ?? 0;
+                if (!this.channel.boundary(index, offset, true)) {
+                    this.readFromParagraph(index, {startCharIndex:offset});
+                }
+                return;
+            }
             this.waitingForMoreContent = false;
             this.waitForMoreNextIndex = -1;
             clearTimeout(this.waitForMoreTimeoutId);
@@ -934,6 +946,7 @@
                 const timerId = setTimeout(() => {
                     if (sessionId !== this.playbackSessionId) return;
                     if (!this.continuousReadingActive || this.isPaused) return;
+                    if (this.coordinated?.()) this.channel.wordOffset = globalCharIndex;
                     this.highlightWordByCharIndex(globalCharIndex);
                 }, delay);
                 this.serverWordHighlightTimers.push(timerId);
@@ -1072,6 +1085,7 @@
                     });
                     this.ttsActive = false;
                     this.revertParagraph();
+                    if (this.coordinated?.()) return this.stopTTS(false);
                     if (onComplete && this.continuousReadingActive) onComplete();
                 };
 
@@ -1098,6 +1112,13 @@
             }
 
             const maxChars = this.getSpeechChunkMaxChars();
+            if (this.coordinated?.()) {
+                const first = this.getSentenceBoundaries(source)[0];
+                if (first && first.end < source.length && first.end <= maxChars) {
+                    return {chunkText:source.slice(0,first.end).trim(), remainderText:source.slice(first.end),
+                        nextStartOffset:startOffset+first.end};
+                }
+            }
             if (source.length <= maxChars) {
                 return {
                     chunkText: source,
@@ -1668,6 +1689,7 @@
 
             state.sentenceIndex = sentenceIndex;
             const sentence = state.sentences[sentenceIndex];
+            if (this.coordinated?.()) this.channel.wordOffset = null;
             this.currentUtteranceStartOffset = sentence.startOffset;
             this.ttsActive = true;
             this.isPaused = false;
@@ -1690,6 +1712,7 @@
             try {
                 prepared = await currentSentencePromise;
             } catch (error) {
+                if (state.playbackSessionId !== this.playbackSessionId || !this.continuousReadingActive) return;
                 this.logPlaybackGuardEvent('server-sentence-fetch-error', {
                     paragraphIndex: state.paragraphIndex,
                     sentenceIndex,
@@ -1702,6 +1725,7 @@
                 return;
             }
 
+            if (state.playbackSessionId !== this.playbackSessionId || !this.continuousReadingActive) return;
             // Refresh the precache window once the current sentence payload is ready.
             this.primeNextServerSentence(state, sentenceIndex);
             if (sentenceIndex === 0) {
@@ -1789,6 +1813,8 @@
                 if (this.serverCurrentSource === source) {
                     this.serverCurrentSource = null;
                 }
+                const following = state.sentences[sentenceIndex + 1];
+                if (this.coordinated?.() && following && this.channel.boundary(state.paragraphIndex,following.startOffset)) return;
                 this.logPlaybackGuardEvent('server-sentence-source-ended', {
                     paragraphIndex: state.paragraphIndex,
                     sentenceIndex
@@ -1812,8 +1838,7 @@
             this.resumeServerAudioPlayback()
                 .then(() => {
                     if (state.playbackSessionId !== this.playbackSessionId || !this.continuousReadingActive) {
-                        this.stopCurrentServerSource();
-                        this.cancelScheduledNext();  // Cancel any scheduled next sentence
+                        if (this.serverCurrentSource === source) this.stopCurrentServerSource();
                         return;
                     }
                     const handoffMs = Math.max(0, Math.round(performance.now() - startTime));
@@ -1993,6 +2018,8 @@
             this.updateProgressPanel();
 
             const refreshedIndex = this.refreshParagraphIndex(state.paragraphIndex);
+            if (this.coordinatedEnd?.(refreshedIndex)) return;
+            if (this.coordinated?.() && this.channel.boundary(refreshedIndex+1,0)) return;
             if (this.shouldLoopCurrentAutoReadMessageAfterIndex(refreshedIndex)) {
                 this.loopToTop();
                 return;
@@ -2064,19 +2091,24 @@
         },
 
         async playServerSingleUtterance(text, onComplete = null) {
+            const failed = () => {
+                if (this.coordinated?.()) this.stopTTS(false);
+                else if (onComplete) onComplete();
+            };
             const selectedVoiceId = this.getSelectedServerVoiceId();
             if (!selectedVoiceId) {
-                if (onComplete) onComplete();
+                failed();
                 return;
             }
 
             const normalizedText = this.normalizeTextForServerTts(text, { stage: 'single-utterance' });
             if (!normalizedText) {
-                if (onComplete) onComplete();
+                failed();
                 return;
             }
 
             this.advancePlaybackSession('server-single-utterance');
+            const sessionId = this.playbackSessionId;
             this.stopServerAudioPlayback();
             this.clearServerSentenceCache();
             this.ttsActive = true;
@@ -2099,14 +2131,16 @@
                     debug: this.CONFIG.SHOW_DIAGNOSTICS_PANEL
                 });
             } catch (error) {
+                if (sessionId !== this.playbackSessionId) return;
                 this.logPlaybackGuardEvent('server-single-fetch-failed', {
                     error: String(error && error.message ? error.message : error)
                 });
                 this.ttsActive = false;
-                if (onComplete) onComplete();
+                failed();
                 return;
             }
 
+            if (sessionId !== this.playbackSessionId) return;
             if (response && response.timing) {
                 this.logPlaybackGuardEvent('server-single-timing', {
                     requestId,
@@ -2119,12 +2153,11 @@
                     error: response && response.error ? response.error : null
                 });
                 this.ttsActive = false;
-                if (onComplete) onComplete();
+                failed();
                 return;
             }
 
             const pcmBytes = this.base64ToUint8Array(response.pcmBase64);
-            const sessionId = this.playbackSessionId;
             if (sessionId !== this.playbackSessionId) {
                 return;
             }
@@ -2132,7 +2165,7 @@
             const context = this.ensureServerAudioGraph();
             if (!context || !this.serverAudioGainNode || !audioBuffer) {
                 this.ttsActive = false;
-                if (onComplete) onComplete();
+                failed();
                 return;
             }
 
@@ -2166,7 +2199,8 @@
                         this.serverCurrentSource = null;
                     }
                     this.ttsActive = false;
-                    if (onComplete && this.continuousReadingActive) onComplete();
+                    if (this.coordinated?.()) this.stopTTS(false);
+                    else if (onComplete && this.continuousReadingActive) onComplete();
                 });
         },
 

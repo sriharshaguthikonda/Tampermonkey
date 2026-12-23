@@ -56,6 +56,7 @@
         },
 
         requestPlaybackLock(reason, onDone) {
+            if (this.coordinated?.()) return this.channel.request(onDone);
             if (!this.playbackOwnerId) {
                 this.playbackOwnerId = this.generatePlaybackOwnerId();
             }
@@ -182,6 +183,9 @@
         },
 
         handleVisibilityPlaybackGuard() {
+            // In shared mode focus changes must neither silence the owner nor
+            // resume a former reader. Only a grant can start another stream.
+            if (this.coordinated?.()) return;
             if (document.hidden) {
                 this.hiddenSince = Date.now();
                 const policy = this.normalizeHiddenTabPolicy(this.CONFIG.HIDDEN_TAB_POLICY);

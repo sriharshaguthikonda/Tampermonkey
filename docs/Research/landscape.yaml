@@ -1,0 +1,42 @@
+issue_29:
+  date: "2026-12-24"
+  verdict: Build the TTS ownership policy on Windows pipes and the existing reader.
+  goal: Let Edge and Chrome profiles track replies while only one plays speech or an alert.
+  search:
+    terms: [native messaging framing, host installer, browser IPC single instance, audio focus manager, cross-tab speech synthesis, multi-profile audio, response notifier, queue deduplication]
+    sources: [GitHub repositories, GitHub code, GitHub issues, GitHub PRs, forks, npm, NuGet, Hacker News, patent-workflow fast]
+    limits: "ecosyste.ms returned 402. The npm registry worked directly. One obsolete source URL returned 404 and was discarded."
+    second_pass: "Desktop proxy, background tab muting and audio ducking found more relays and volume controls. None can track the reader's sentence position or cancel its buffered audio."
+  candidates:
+    - name: Background-Muter
+      url: https://github.com/sriharshaguthikonda/Background-Muter
+      verified: source
+      recheck_after: "2027-03-24"
+      finding: "Inspected NativeMessagingHost.ReadExactlyAsync and BrowserCoordinator at local 094908c. That branch uses TCP. Use the bridge pattern only. No GPL code import or dependency on the muter."
+    - name: KeePassXC
+      url: https://raw.githubusercontent.com/keepassxreboot/keepassxc/develop/src/proxy/NativeMessagingProxy.cpp
+      verified: source
+      recheck_after: "2027-03-24"
+      finding: "setupLocalSocket connects a per-browser proxy to a shared application. We need on-demand startup without the password manager."
+    - name: Chromium native messaging sample
+      url: https://github.com/GoogleChrome/chrome-extensions-samples/tree/main/api-samples/nativeMessaging
+      verified: source
+      recheck_after: "2027-03-24"
+      finding: "The example host reads a four-byte length and UTF-8 payload. The sample has no multi-client ownership state."
+    - name: Read Aloud
+      url: https://github.com/Read-Aloud/read-aloud
+      verified: metadata
+      recheck_after: "2027-03-24"
+      finding: "Alternative reader. Replacing this reader would also replace its navigation and voice settings."
+    - name: ChatGPT Done Notifier
+      url: https://github.com/kkonstantin08/chatgpt-done-notifier
+      verified: metadata
+      recheck_after: "2027-03-24"
+      finding: "Completion alerts alone cannot arbitrate speech. Reuse the reader's observer bus and driftwatch."
+    - name: XDG native messaging proxy
+      url: https://github.com/flatpak/xdg-native-messaging-proxy
+      verified: metadata
+      recheck_after: "2027-03-24"
+      finding: "A sandbox relay for a different platform."
+  local_check: "After a single-process PowerShell probe stalled, separate compiled proxies shared one broker. Disposable Edge profiles connected with distinct IDs, including registration while the first was connected. A forced broker exit blocked new audio until recovery."
+  packaging: "Use the Windows .NET Framework compiler with a prerequisite check. Go would need a separate toolchain here. No resident GUI, extra server, model or redistribution of another project's source."

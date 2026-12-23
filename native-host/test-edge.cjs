@@ -1,0 +1,273 @@
+// Windows integration test. Uses a temporary host name, HKCU keys, build and browser profiles.
+// Set PLAYWRIGHT_PATH to a local playwright package if it isn't installed in this project.
+const { chromium } = require(process.env.PLAYWRIGHT_PATH || 'playwright');
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { setTimeout: delay } = require('node:timers/promises');
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reader-edge-'));
+const name = 'com.chatgptttsreader.test' + require('node:crypto').randomBytes(8).toString('hex');
+const base = 'com.chatgptttsreader.coordinator';
+const contexts = [], errors = [];
+const script = path.join(root,'install.ps1');
+const host = path.join(root,'Native');
+let registered = false;
+function install(...args) {
+    const env = {...process.env};
+    // Let Windows PowerShell load its own modules when invoked from pwsh via Node.
+    for (const key of Object.keys(env)) if (key.toLowerCase()==='psmodulepath') delete env[key];
+    execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-File',script,...args],
+        {env,windowsHide:true,stdio:'pipe'});
+}
+function prepare() {
+    for (const f of fs.readdirSync(__dirname).filter(x=>x.endsWith('.cs') || x==='install.ps1')) {
+        const source = fs.readFileSync(path.join(__dirname,f),'utf8').replaceAll(base,name)
+            .replace("$env:LOCALAPPDATA 'TTSReader\\Native'", "$PSScriptRoot 'Native'")
+            .replace('/nologo /target:exe','/nologo /define:TEST /target:exe');
+        if (f === 'install.ps1') {
+            assert.ok(source.includes("$PSScriptRoot 'Native'") && source.includes('/define:TEST') && source.includes(name));
+        }
+        fs.writeFileSync(path.join(root,f),source);
+    }
+    fs.cpSync(path.join(__dirname,'../edge-extension'),path.join(root,'edge-extension'),{recursive:true});
+    const worker = path.join(root,'edge-extension/coordinator.js');
+    fs.writeFileSync(worker,fs.readFileSync(worker,'utf8').replace(base,name));
+    fs.copyFileSync(path.join(__dirname,'../build.js'),path.join(root,'build.js'));
+    execFileSync(process.execPath,[path.join(root,'build.js')],{stdio:'inherit'});
+}
+async function open(channel, panel) {
+    const ext = path.join(root,'dist',channel);
+    const context = await chromium.launchPersistentContext('',{
+        channel:'msedge',headless:true,timeout:25000,
+        args:['--disable-extensions-except='+ext,'--load-extension='+ext,'--no-first-run','--disable-background-networking']
+    });
+    contexts.push(context);
+    context.setDefaultTimeout(10000);
+    const match = w=>w.url().startsWith('chrome-extension://') && w.url().endsWith('/background.js');
+    const worker = context.serviceWorkers().find(match) || await context.waitForEvent('serviceworker',{predicate:match});
+    const id = new URL(worker.url()).host;
+    const ui = await context.newPage();
+    ui.on('pageerror',e=>errors.push(e.message));
+    await ui.goto(new URL(panel,worker.url()).href);
+    await ui.locator('#ttsp').waitFor();
+    assert.ok((await ui.locator('#ttsp code').textContent()).includes(id));
+    return {id,worker,ui,context};
+}
+async function fixture({context,worker}, label) {
+    const page = await context.newPage();
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.route('http://127.0.0.1:57319/**',r=>r.fulfill({contentType:'text/html',
+        body:'<!doctype html><title>Fixture '+label+'</title><main><p>First complete sentence. Another sentence follows.</p><p>Last paragraph here.</p></main>'}));
+    await page.goto('http://127.0.0.1:57319/'+label);
+    const run = (action='view',arg=null)=>worker.evaluate(async ({label,action,arg})=>{
+        const tab = (await chrome.tabs.query({url:'http://127.0.0.1/*'})).find(t=>t.url.endsWith('/'+label));
+        const [result] = await chrome.scripting.executeScript({target:{tabId:tab.id},args:[action,arg],func:(action,arg)=>{
+            const r=window.__TTSNS?.TTSReader;
+            if (!r?.channel) return {health:'starting'};
+            const c=r.channel;
+            if (action==='setup') {
+                // Only substitute the sound device. Exercise the real reader, stop and callback paths.
+                r.CONFIG.LOOP_ON_END=false;
+                r.CONFIG.AUTO_READ_START_SKIP_AMOUNT=0;
+                r.isServerVoiceSelected=()=>false;
+                r.testAudio=[];
+                r.speechSynthesis={
+                    speaking:false,pending:false,getVoices:()=>[],
+                    speak(u) {
+                        if (this.speaking) throw Error('Overlapping utterances');
+                        this.speaking=true;this.current=u;r.testAudio.push(u.text);u.onstart?.();
+                    },
+                    cancel(){this.speaking=false;this.old=this.current;this.current=null;}
+                };
+            }
+            if (action==='play') r.startReadingFromTop();
+            if (action==='voice') {
+                const synth=window.speechSynthesis;
+                const local=synth.getVoices().find(v=>v.localService && v.lang.startsWith('en'));
+                if (!local) throw Error('Native voice check requires a local English voice');
+                r.speechSynthesis=synth;
+                r.isServerVoiceSelected=()=>false;
+                r.resolvePreferredVoice=()=>local;
+                r.getSpeechVolume=()=>0;
+                r.getSafeSpeechRate=()=>arg;
+                r.testAudio=[];
+                const speak=synth.speak.bind(synth);
+                synth.speak=u=>{
+                    if (!u.voice?.localService || u.volume!==0) throw Error('Expected a silent local voice');
+                    for (const name of ['start','end','error']) u.addEventListener(name,()=>r.testAudio.push(name));
+                    speak(u);
+                };
+                r.startReadingFromTop();
+            }
+            if (action==='server') {
+                r.isServerVoiceSelected=()=>true;
+                r.getSelectedServerVoiceId=()=>'fixture';
+                // Five seconds of silent 16-bit mono PCM through Edge's actual Web Audio graph.
+                r.sendRuntimeMessageAsync=async()=>({ok:true,pcmBase64:btoa('\0'.repeat(160000)),sampleRate:16000});
+                r.triggerTTS('Locally generated test audio.');
+                r.testContext=r.serverAudioContext;
+            }
+            if (action==='end') {
+                const synth=r.speechSynthesis;
+                synth.speaking=false;
+                const u=synth.current;
+                synth.current=null;
+                u?.onend?.();
+            }
+            if (action==='late') r.speechSynthesis.old?.onend?.();
+            if (action==='notify') {
+                c.refs.set(arg,{node:document.querySelector('main')});
+                c.send({op:'ready',id:arg,title:document.title,auto:false});
+            }
+            if (r.serverAudioContext) r.testContext=r.serverAudioContext;
+            return {health:c.health,profile:c.profile,kind:c.grant?.kind,when:c.when,graph:r.testContext?.state,
+                speaking:r.speechSynthesis.speaking,log:r.testAudio,paragraphs:r.paragraphsList.length};
+        }});
+        if(result.error) throw new Error(result.error.message);
+        return result.result;
+    },{label,action,arg});
+    const until = async predicate=>{
+        let last;
+        for (let i=0;i<85;i++) {
+            last=await run('view');
+            if (predicate(last)) return last;
+            await delay(120);
+        }
+        throw new Error('Timed out '+label+' '+JSON.stringify(last));
+    };
+    await until(x=>x?.health==='online');
+    await run('setup');
+    return {run,until,page};
+}
+async function completion(a,b) {
+    const page=await a.context.newPage();
+    const url='https://chatgpt.com/c/tts-synthetic';
+    const html=fs.readFileSync(path.join(__dirname,'../fixtures/chatgpt.com/2026-09-21-composing/conversation.html'),'utf8');
+    const answer='<article data-turn-key="synthetic-turn"><div data-content-search-unit-key="synthetic:0:user">Question</div>'+
+        '<div data-content-search-unit-key="synthetic:2:assistant"><div data-markdown-text-style="assistant-message">'+
+        '<p>Some new words belong to this synthetic reply.</p></div></div></article>';
+    let complete=false;
+    await page.route('**/*',route=>route.request().url()===url ?
+        route.fulfill({contentType:'text/html',body:'<!doctype html><title>Synthetic conversation</title><main>'+
+            html+(complete?answer:'')+'</main>'}) :
+        route.abort());
+    await page.goto(url);
+    const list=b.ui.locator('#ttsp li').filter({hasText:'Synthetic conversation'});
+    await page.locator('[data-oracle="composer"]').evaluate(node=>node.textContent='Test question');
+    await delay(1300);
+    assert.equal(await list.count(),0,'history should not announce');
+    await page.locator('[data-oracle="composer"]').press('Enter');
+    await page.evaluate(answer=>document.querySelector('main').insertAdjacentHTML('beforeend',answer),answer);
+    complete=true;
+    await list.waitFor();
+    assert.match(await list.textContent(),/unread/);
+    await page.reload();
+    await delay(2300);
+    assert.equal(await list.count(),1);
+    assert.doesNotMatch(await list.textContent(),/offline/);
+    await list.getByText('Dismiss',{exact:true}).click();
+    await list.waitFor({state:'detached'});
+    await page.close();
+    console.log('PASS synthetic ChatGPT detection with Auto-read off, history suppression, reload binding and dismiss');
+}
+async function main() {
+    prepare();
+    const a=await open('prod','options.html');
+    const b=await open('dev','popup.html');
+    assert.notEqual(a.id,b.id);
+    await a.ui.goto('about:blank');
+    await b.ui.goto('about:blank');
+    registered=true;
+    install('-ExtensionId',a.id,'-Browser','Both');
+    for (const {ui,worker} of [a,b]) {
+        if (ui===b.ui) {
+            install('-ExtensionId',b.id);
+            install('-ExtensionId',b.id);
+            const origins=()=>JSON.parse(fs.readFileSync(path.join(host,'Edge.json'),'utf8')).allowed_origins;
+            assert.deepEqual(origins().sort(),[a.id,b.id].sort().map(x=>'chrome-extension://'+x+'/'));
+            install('-Browser','Chrome','-Uninstall');
+            assert.ok(!fs.existsSync(path.join(host,'Chrome.json')) && origins().length === 2);
+        }
+        await ui.goto(new URL(ui===a.ui?'options.html':'popup.html',worker.url()).href);
+        await ui.getByText('Connected across profiles',{exact:true}).waitFor();
+        assert.equal(await ui.locator('#ttsp-alert').inputValue(),'chime');
+        assert.equal(await ui.locator('#ttsp-mode').inputValue(),'continue');
+    }
+    console.log('PASS Edge host registration, merge, scoped uninstall, two profiles and defaults');
+    await completion(a,b);
+    const x=await fixture(a,'Alpha'), y=await fixture(b,'Beta');
+    assert.notEqual((await x.run()).profile,(await y.run()).profile);
+    await x.run('play');
+    const start=await x.until(s=>s.speaking);
+    assert.equal(start.log[0],'First complete sentence.');
+    await y.run('notify','sampleReply1');
+    await x.until(s=>s.when==='sentence');
+    assert.equal((await y.run()).speaking,false);
+    await x.run('end');
+    await x.until(s=>s.log.length===2 && s.speaking);
+    await b.ui.locator('#ttsp li').filter({hasText:'Fixture Beta'}).waitFor();
+    assert.match((await x.run()).log[1],/Another sentence/);
+    await y.run('play');
+    await y.until(s=>s.speaking);
+    assert.equal((await x.run('late')).speaking,false);
+    await b.ui.locator('#ttsp li').filter({hasText:'Fixture Alpha'}).getByText('Resume',{exact:true}).click();
+    await x.until(s=>s.speaking);
+    assert.equal((await y.run()).speaking,false);
+    const z=await fixture(a,'Gamma');
+    await z.run('play');
+    await z.until(s=>s.speaking);
+    assert.equal((await x.run()).speaking,false);
+    await b.ui.locator('#ttsp').getByText('Stop',{exact:true}).click();
+    await z.until(s=>!s.speaking);
+    await y.page.locator('p').first().click();
+    await y.run('server');
+    await y.until(s=>s.graph==='running');
+    await x.run('play');
+    await x.until(s=>s.speaking);
+    assert.equal((await y.run()).graph,'closed');
+    await b.ui.locator('#ttsp').getByText('Stop',{exact:true}).click();
+    await x.until(s=>!s.speaking);
+    console.log('PASS Web Audio source closed before replacement browser speech');
+    await a.ui.getByText('Playback & notifications',{exact:true}).click();
+    await a.ui.locator('#ttsp-mode').selectOption('queue');
+    await a.ui.locator('#ttsp-alert').selectOption('preview');
+    await a.ui.locator('#ttsp-words').fill('34');
+    await a.ui.locator('#ttsp').getByText('Save settings',{exact:true}).click();
+    await b.ui.waitForFunction(()=>document.getElementById('ttsp-mode').value==='queue');
+    await b.ui.reload();
+    await b.ui.waitForFunction(()=>document.getElementById('ttsp-words').value==='34');
+    assert.equal(await b.ui.locator('#ttsp-alert').inputValue(),'preview');
+    const independent=a.ui.getByLabel('Independent mode for this profile');
+    await independent.check();
+    await a.ui.getByText('Independent playback',{exact:true}).waitFor();
+    await b.ui.getByText('Connected across profiles',{exact:true}).waitFor();
+    await independent.uncheck();
+    await a.ui.getByText('Connected across profiles',{exact:true}).waitFor();
+    console.log('PASS settings across reload and profile-local opt-out');
+    if (process.env.TTS_NATIVE_VOICE_TEST==='1') {
+        await x.page.locator('p').first().click();
+        await y.page.locator('p').first().click();
+        await x.run('voice',0.7);
+        await x.until(s=>s.log.includes('start') && s.speaking);
+        await y.run('voice',2);
+        await y.until(s=>s.log.includes('start'));
+        assert.equal((await x.run()).speaking,false);
+        await y.until(s=>s.log.includes('end') && !s.kind && !s.speaking);
+        assert.equal((await x.run()).log.filter(s=>s==='start').length,1);
+        console.log('PASS local Web Speech voices, silent transfer and natural completion');
+    }
+    assert.deepEqual(errors,[]);
+    console.log('PASS shared list, chime handoff, manual priority, stale callback, resume, same-profile tabs and global stop');
+}
+main().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{
+    await Promise.all(contexts.map(c=>c.close()));
+    await delay(2500);
+    if (registered) {
+        install('-Uninstall','-Browser','Both');
+        install('-Uninstall','-Browser','Both');
+        assert.ok(!fs.existsSync(path.join(host,'TtsHost.exe')));
+    }
+    fs.rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:300});
+});

@@ -14,6 +14,7 @@
         // =============================================================================
 
         enqueueParagraph(index) {
+            if (this.coordinated?.() && !this.channel.grant) return;
             if (!this.continuousReadingActive) return;
             if (this.paragraphsDirty) {
                 this.refreshParagraphsIfNeeded(true);
@@ -58,10 +59,11 @@
             utterance.__tmxSessionId = this.playbackSessionId;
 
             utterance.onstart = () => this.onUtteranceStart(index, utterance);
-            if (this.CONFIG.WORD_HIGHLIGHT_ENABLED) {
+            if (this.CONFIG.WORD_HIGHLIGHT_ENABLED || this.coordinated?.()) {
                 utterance.onboundary = (event) => {
                     if (this.isStaleUtterance(utterance)) return;
-                    this.highlightCurrentWord(event);
+                    if (this.coordinated?.()) this.channel.wordOffset = startOffset + event.charIndex;
+                    if (this.CONFIG.WORD_HIGHLIGHT_ENABLED) this.highlightCurrentWord(event);
                 };
             }
             utterance.onend = () => this.onUtteranceEnd(index, utterance);
@@ -129,6 +131,7 @@
                 ? Number(utterance.__tmxStartOffset)
                 : 0;
             this.currentUtteranceStartOffset = Math.max(0, startOffset);
+            if (this.coordinated?.()) this.channel.wordOffset = null;
             this.interruptedRetryAttempts.delete(index);
 
             const startTime = performance.now();
@@ -183,6 +186,7 @@
             if (!this.continuousReadingActive) return;
 
             if (this.chunkedParagraphState.has(index)) {
+                if (this.coordinated?.() && this.channel.boundary(index,this.chunkedParagraphState.get(index).startOffset)) return;
                 const hasFutureQueuedSpeech = this.queuedParagraphs.size > 0 || Boolean(this.speechSynthesis.pending);
                 if (hasFutureQueuedSpeech) {
                     this.advancePlaybackSession('chunk-continuation-priority');
@@ -201,6 +205,8 @@
             }
 
             const refreshedIndex = this.refreshParagraphIndex(index);
+            if (this.coordinatedEnd?.(refreshedIndex)) return;
+            if (this.coordinated?.() && this.channel.boundary(refreshedIndex+1,0)) return;
             if (this.shouldLoopCurrentAutoReadMessageAfterIndex(refreshedIndex)) {
                 this.loopToTop();
                 return;
@@ -245,11 +251,12 @@
             });
 
             if (this.shouldRetryInterruptedUtterance(error, index)) {
+                const session = this.playbackSessionId;
                 const retryDelay = Math.max(50, Number(this.CONFIG.INTERRUPTED_RETRY_DELAY_MS) || 250);
                 this.logPlaybackGuardEvent('interrupted-retry', { index, retryDelay });
                 this.queuedParagraphs.delete(index);
                 setTimeout(() => {
-                    if (!this.continuousReadingActive) return;
+                    if (!this.continuousReadingActive || session !== this.playbackSessionId) return;
                     this.enqueueParagraph(index);
                 }, retryDelay);
                 return;
@@ -263,11 +270,13 @@
             this.revertParagraph();
             if (!this.continuousReadingActive) return;
 
+            if (this.coordinated?.()) return this.channel.halt(false);
             const nextIndex = index + 1;
             this.enqueueParagraph(nextIndex);
         },
 
         prewarmNextUtterance(index) {
+            if (this.coordinated?.()) return;
             if (!this.continuousReadingActive) return;
             if (this.chunkedParagraphState.has(index)) return;
             for (const queuedChunkIndex of this.chunkedParagraphState.keys()) {

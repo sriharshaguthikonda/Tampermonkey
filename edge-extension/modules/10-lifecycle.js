@@ -36,6 +36,7 @@
             this.settingsProfile = getCurrentProfile();
             this.playbackOwnerId = this.generatePlaybackOwnerId();
             this.safeInit('detectContext', () => this.detectContext());
+            if (this.initCoordinator) this.safeInit('initCoordinator', () => this.initCoordinator());
             this.safeInit('applyChatGPTTextStyling', () => this.applyChatGPTTextStyling());
             this.safeInit('waitForPageLoad', () => this.waitForPageLoad());
             this.safeInit('createUI', () => this.createUI());

@@ -49,6 +49,13 @@
         },
 
         stopTTS(notify = true) {
+            const coordinated = this.coordinated?.();
+            const saved = coordinated && {
+                context: this.serverAudioContext,
+                paragraphIndex: Math.max(0, this.currentParagraphIndex),
+                startCharIndex: this.channel.wordOffset ?? this.currentUtteranceStartOffset
+            };
+            if (coordinated && notify) this.channel.send({op:'stop'});
             this.advancePlaybackSession('stopTTS');
             this.ttsActive = false;
             this.isPaused = false;
@@ -97,7 +104,8 @@
             this.hidePointerArrow();
             this.stopAutoScroll();
             this.updateProgressPanel(true);
-            this.releasePlaybackLock('stop');
+            if (coordinated) this.channel.release(saved);
+            else this.releasePlaybackLock('stop');
 
             if (notify) this.showNotification('All TTS stopped');
             return true;
@@ -112,6 +120,10 @@
 
         // ... (pauseResumeTTS, navigate, startReadingOnClick, setupEventListeners are unchanged) ...
         pauseResumeTTS() {
+            if (this.coordinated?.()) {
+                this.channel.send({op:this.channel.paused ? 'resume' : 'pause'});
+                return;
+            }
             if (this.isServerAudioPlaybackAvailable()) {
                 if (this.isPaused) {
                     this.resumeServerAudioPlayback().then((resumed) => {

@@ -1,0 +1,128 @@
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const {webcrypto} = require('node:crypto');
+const {setTimeout: delay} = require('node:timers/promises');
+
+function setup() {
+    let receive, disconnect;
+    const sent = [];
+    const port = {postMessage:m=>sent.push(m),
+        onMessage:{addListener:fn=>{receive=fn;}},
+        onDisconnect:{addListener:fn=>{disconnect=fn;}}};
+    const node = {textContent:'An old answer.',isConnected:true,querySelector:()=>null,getAttribute:()=>null};
+    const reader = {
+        CONFIG:{AUTO_READ_NEW_MESSAGES:true, AUTO_READ_STABLE_MS:20}, speechSynthesis:{},
+        isChatGPTPage:true, paragraphsList:[], exchangeKey:()=> 'turn-1',exchangeForElement:()=>({}),
+        resolveSingleton:()=>null, exchanges:()=>[], showNotification(){}, isPlaybackSessionActive(){return false;},
+        stopTTS(){this.channel.release({paragraphIndex:2,startCharIndex:4});}
+    };
+    const context=vm.createContext({
+        window:{__TTSNS:{TTSReader:reader,helpers:{}}},
+        chrome:{runtime:{connect:()=>port}}, crypto:webcrypto,TextEncoder,
+        document:{addEventListener(){},title:'Example'},location:{origin:'https://chatgpt.com',pathname:'/c/example'},
+        setTimeout,clearTimeout,setInterval,clearInterval,console
+    });
+    for (const file of ['15-playback-lock','16-coordination','35-server-tts','70-auto-read']) {
+        vm.runInContext(fs.readFileSync(__dirname+'/edge-extension/modules/'+file+'.js','utf8'),context);
+    }
+    reader.getLatestAssistantMessageElement=()=>node;
+    reader.getAuditState=()=> 'idle';
+    reader.getSpeechChunkMaxChars=()=>180;
+    reader.initCoordinator();
+    return {reader,node,sent,receive,disconnect,context};
+}
+(async()=>{
+    const {reader:r,node,sent,receive,disconnect,context}=setup();
+    const c=r.channel;
+    let count=0;
+    r.requestPlaybackLock('manual',granted=>assert.equal(granted,false));
+    assert.equal(sent.length,1,'missing service cannot self-grant');
+    receive({op:'state',health:'online',state:{items:[]},profile:'profileA1'});
+    await c.sample();
+    assert.equal(sent.length,1,'hydration is silent');
+    c.begin();
+    context.location.pathname='/c/history';
+    node.textContent='Other historical exchange';
+    await c.sample();
+    assert.equal(c.pending,null);
+    assert.equal(sent.length,1,'navigating to a different chat cancels the old turn');
+    c.begin();
+    node.textContent='First phrase. Second phrase.';
+    r.getAuditState=()=> 'streaming';
+    await c.sample();
+    assert.equal(sent.length,1,'no premature completion');
+    r.getAuditState=()=> 'idle';
+    c.pending.last=0;
+    await c.sample();
+    clearTimeout(c.timer);
+    assert.equal(sent.at(-1).op,'ready');
+    assert.equal(sent.at(-1).auto,true);
+    assert.ok(!JSON.stringify(sent).includes('First phrase'));
+    assert.equal(r.splitSpeechChunk(node.textContent).chunkText,'First phrase.');
+    assert.equal(r.getEffectiveQueueLookahead(),0);
+    r.requestPlaybackLock('manual',granted=>{if(granted)count++;});
+    const request=sent.at(-1);
+    assert.equal(request.op,'manual');
+    const grant={op:'grant',token:'token1',kind:'read',item:{id:request.id}};
+    receive(grant);
+    receive(grant);
+    assert.equal(count,1);
+    receive({op:'yield',when:'now',token:'stale'});
+    assert.ok(c.grant);
+    receive({op:'yield',when:'sentence',token:'token1'});
+    assert.ok(c.grant,'await boundary');
+    r.speechSynthesis.pending=true;
+    assert.equal(c.boundary(2,14),true);
+    assert.notEqual(sent.at(-1).op,'stopped');
+    r.speechSynthesis.pending=false;
+    await delay(150);
+    assert.equal(sent.at(-1).op,'stopped');
+    assert.equal(sent.at(-1).offset,14);
+    assert.equal(sent.at(-1).natural,false);
+    assert.equal(c.grant,null);
+    receive(grant);
+    assert.equal(c.grant,null,'cannot replay a retired grant');
+
+    let summaryCalls=0, announcement;
+    context.chrome.runtime.sendMessage=async m=>{
+        summaryCalls++;
+        assert.equal(m.token,'summaryToken');
+        return {summary:'A short local digest.'};
+    };
+    r.triggerTTS=text=>{announcement=text;};
+    node.textContent='Certainly! One two three four five six seven eight nine ten eleven twelve.';
+    for (const [alert,expected] of [
+        ['name','New response in Example.'],
+        ['preview','New response in Example. One two three four five six seven eight nine ten'],
+        ['summary','New response in Example. A short local digest.']
+    ]) {
+        const m={alert,words:10,token:'summaryToken'};
+        c.grant=m;
+        await c.announce(m,{node});
+        assert.equal(announcement,expected);
+    }
+    assert.equal(summaryCalls,1);
+    context.chrome.runtime.sendMessage=async()=>{throw Error('model unavailable');};
+    await c.announce(c.grant,{node});
+    assert.match(announcement,/nine ten$/);
+    c.grant=null;
+
+    let resolve;
+    r.getSelectedServerVoiceId=()=> 'server';
+    r.normalizeTextForServerTts=t=>t;
+    r.generateServerRequestId=()=> 'request';
+    r.playbackSessionId=1;
+    r.getSafeServerSpeed=()=>1;
+    r.normalizeServerBaseUrl=()=> 'http://localhost';
+    r.stopServerAudioPlayback=r.clearServerSentenceCache=()=>{};
+    r.sendRuntimeMessageAsync=()=>new Promise(done=>{resolve=done;});
+    r.base64ToUint8Array=()=>assert.fail('cancelled response must not decode');
+    const pending=r.playServerSingleUtterance('Sample');
+    r.advancePlaybackSession('cancel');
+    resolve({ok:true,pcmBase64:'abc'});
+    await pending;
+    disconnect();
+    assert.equal(c.health,'Disconnected');
+    console.log('PASS coordinated speech, completion, privacy, delayed stop and stale server audio');
+})().catch(e=>{console.error(e);process.exitCode=1;});

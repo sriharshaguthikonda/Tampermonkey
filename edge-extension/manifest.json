@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "ChatGPT TTS Reader",
-  "version": "1.34",
+  "version": "1.35",
   "description": "An intelligent, content-aware TTS reader with highlighting and navigation for ChatGPT",
   "permissions": [
     "activeTab",
     "storage",
     "scripting",
-    "tts"
+    "tts",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "https://chatgpt.com/*",
@@ -18,6 +19,11 @@
     "https://127.0.0.1/*",
     "file:///*"
   ],
+  "commands": {
+    "pause-resume": { "description": "Pause or resume coordinated speech" },
+    "skip": { "description": "Skip the current reading" },
+    "stop-all": { "description": "Stop coordinated speech" }
+  },
   "action": {
     "default_popup": "popup.html",
     "default_icon": {
@@ -60,6 +66,7 @@
         "modules/08-observer-bus.js",
         "modules/10-lifecycle.js",
         "modules/15-playback-lock.js",
+        "modules/16-coordination.js",
         "modules/20-smart-copy-part1.js",
         "modules/20-smart-copy-part2.js",
         "modules/20-smart-copy-part3.js",

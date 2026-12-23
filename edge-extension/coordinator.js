@@ -1,0 +1,161 @@
+// MV3 service worker. Tabs never receive native messaging access or choose their address.
+const HOST = 'com.chatgptttsreader.coordinator';
+const pages = new Map(), panels = new Set();
+let native, profile, independent, health = 'Connecting', state, epoch, seq = 0;
+let retry, attempts = 0;
+const initialized = chrome.storage.local.get(['readerProfileId','independentSpeech']).then(async saved => {
+    profile = saved.readerProfileId || crypto.randomUUID();
+    independent = !!saved.independentSpeech;
+    if (!saved.readerProfileId) await chrome.storage.local.set({ readerProfileId: profile });
+});
+
+function post(port, data) {
+    try { port.postMessage(data); } catch { /* disconnect handler owns cleanup */ }
+}
+function status() {
+    const info = {op:'state', health, profile, independent, state};
+    for (const panel of panels) post(panel, info);
+    // Content scripts only need their own opaque references, never titles from other chats.
+    const own = state?.items.filter(i=>i.profile===profile).map(({id,profile,online})=>({id,profile,online}));
+    for (const {port} of pages.values()) post(port, {...info,state:state && {paused:state.paused,items:own}});
+}
+function send(message) {
+    if (native && epoch) post(native, {...message, v:1});
+}
+function register(page) {
+    send({op:'online', tab:page.tab, doc:page.doc});
+    post(page.port, {op:'sync',profile});
+}
+function lost(reason) {
+    const prior = native;
+    native = epoch = state = null;
+    prior?.disconnect();
+    health = reason;
+    status();
+    clearTimeout(retry);
+    if (!independent && (pages.size || panels.size) && attempts < 7) {
+        retry = setTimeout(connect, Math.min(30000, 500 * 2 ** attempts++) + Math.random()*500);
+    }
+}
+function connect() {
+    if (native || independent || !profile || !(pages.size || panels.size)) return;
+    try { native = chrome.runtime.connectNative(HOST); }
+    catch { return lost('Native messaging unavailable'); }
+    const bridge = native;
+    bridge.onDisconnect.addListener(() => {
+        const message = chrome.runtime.lastError?.message || '';
+        if (bridge !== native) return;
+        lost(/not found/i.test(message) ? 'Install the Windows helper' :
+            /forbidden|denied|policy/i.test(message) ? 'Host access denied' : 'Disconnected');
+    });
+    bridge.onMessage.addListener(m => {
+        if (bridge !== native) return;
+        if (m.op === 'duplicate') return lost('Duplicate profile identifier');
+        if (m.v !== 1 || !m.epoch || (epoch && epoch !== m.epoch)) return lost('Update the helper');
+        if (epoch && m.seq <= seq) return;
+        const first = !epoch;
+        epoch = m.epoch;
+        seq = m.seq;
+        if (m.op === 'state') {
+            health = 'online';
+            attempts = 0;
+            state = m.state;
+            status();
+            if (first) for (const page of pages.values()) register(page);
+            return;
+        }
+        const page = pages.get(m.item?.tab);
+        if (!page || page.doc !== m.item.doc || m.item.profile !== profile) return;
+        if (m.op === 'focus') {
+            chrome.tabs.update(page.tab, {active:true}).then(t => chrome.windows.update(t.windowId,{focused:true})).catch(()=>{});
+        } else if (['grant','yield'].includes(m.op)) {
+            if (m.op === 'grant') page.summaryToken = m.kind==='alert' && m.alert==='summary' ? m.token : null;
+            post(page.port,m);
+        }
+    });
+    post(bridge,{op:'hello',profile,v:1,connection:crypto.randomUUID()});
+}
+
+// Only the explicitly selected summary alert may reach this fixed loopback endpoint.
+// Restrict the request to an already loaded model. Never forward a redirect.
+async function localSummary(text, words) {
+    const origin = 'http://127.0.0.1:1234';
+    const opts = {signal:AbortSignal.timeout(4500),redirect:'error',credentials:'omit'};
+    const models = await fetch(origin + '/api/v0/models', opts);
+    if (!models.ok) return null;
+    const model = (await models.json()).data.find(m => m.state === 'loaded' && m.type === 'llm');
+    if (!model) return null;
+    const result = await fetch(origin + '/v1/chat/completions', {
+        ...opts,method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({model:model.id,stream:false,max_tokens:words*3,
+            messages:[{role:'system',content:'Summarize the following text in at most '+words+' words.'},
+                {role:'user',content:text.slice(0,4000)}]})
+    });
+    const summary = result.ok && (await result.json()).choices?.[0]?.message?.content;
+    return typeof summary === 'string' ? {summary} : null;
+}
+chrome.runtime.onMessage.addListener((request, sender, reply) => {
+    if (request?.action !== 'ttsLocalSummary') return false;
+    const page = pages.get(sender.tab?.id);
+    if (!native || !page?.summaryToken || request.token !== page.summaryToken ||
+        state?.alert !== 'summary' || sender.frameId !== 0 || typeof request.text !== 'string') return false;
+    page.summaryToken = null;
+    localSummary(request.text,state.words).then(reply,()=>reply(null));
+    return true;
+});
+
+chrome.runtime.onConnect.addListener(port => {
+    const from = port.sender;
+    if (from?.id !== chrome.runtime.id) return;
+    const panel = port.name === 'tts-panel' && ['options.html','popup.html'].some(p=>from.url === chrome.runtime.getURL(p));
+    const tab = from.tab?.id;
+    if (!panel && (port.name !== 'tts-reader' || !Number.isInteger(tab) || from.frameId !== 0 ||
+        !/^(https:\/\/(chatgpt\.com|chat\.openai\.com)\/|https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/|file:\/\/\/)/.test(from.url))) return;
+    let page, closed = false;
+    port.onDisconnect.addListener(() => {
+        closed = true;
+        panels.delete(port);
+        if (page && pages.get(tab) === page) {
+            pages.delete(tab);
+            send({op:'offline',tab,doc:page.doc});
+        }
+        if (!pages.size && !panels.size) lost('Disconnected');
+    });
+    port.onMessage.addListener(async m => {
+        await initialized;
+        if (closed || !m || typeof m.op !== 'string') return;
+        if (panel) {
+            if (m.op === 'retry') { attempts=0; clearTimeout(retry); connect(); }
+            if (m.op === 'independent' && typeof m.enabled === 'boolean') {
+                if (state?.active?.profile === profile || state?.blocked) return status();
+                independent = m.enabled;
+                await chrome.storage.local.set({ independentSpeech:independent });
+                lost(independent ? 'Independent playback' : 'Connecting');
+                connect();
+            }
+            if (['settings','play','pause','resume','stop','skip','focus','dismiss','confirmSilent'].includes(m.op)) send(m);
+            if (m.op === 'get') status();
+            return;
+        }
+        if (m.op === 'online' && !page && /^[\w-]{8,96}$/.test(m.doc)) {
+            page = {tab,port,doc:m.doc};
+            pages.set(tab,page);
+            if (epoch) register(page);
+            status();
+            connect();
+        } else if (page && pages.get(tab) === page && ['manual','ready','stopped','bind','stop','pause','resume','heartbeat'].includes(m.op)) {
+            if (m.op === 'stopped') page.summaryToken = null;
+            send({...m, tab, doc:page.doc});
+        }
+    });
+    initialized.then(() => {
+        if (closed) return;
+        if (independent) health = 'Independent playback';
+        if (panel) { panels.add(port); status(); connect(); }
+    });
+});
+chrome.commands?.onCommand.addListener(command => {
+    if (command === 'pause-resume') send({op:state?.paused ? 'resume':'pause'});
+    if (command === 'stop-all') send({op:'stop'});
+    if (command === 'skip') send({op:'skip'});
+});

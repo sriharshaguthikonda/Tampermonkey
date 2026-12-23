@@ -74,6 +74,7 @@
         },
 
         async scheduleNextSentence(state, nextIndex, currentBufferDuration) {
+            if (this.coordinated?.()) return;
             // Look-ahead scheduling: schedule next sentence to start exactly when current ends
             if (!this.serverAudioContext) return;
             if (state.playbackSessionId !== this.playbackSessionId) return;
@@ -190,6 +191,7 @@
         },
 
         getEffectiveQueueLookahead() {
+            if (this.coordinated?.()) return 0;
             const configured = Math.max(0, Math.round(Number(this.CONFIG.QUEUE_LOOKAHEAD) || 0));
             return configured;
         },

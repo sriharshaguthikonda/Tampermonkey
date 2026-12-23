@@ -10,6 +10,8 @@ const SERVER_TTS_MIN_SPEED = 0.5;
 const SERVER_TTS_MAX_SPEED = 2.0;
 const SERVER_TTS_TIMEOUT_MS = 12000;
 
+import './coordinator.js';
+
 let playbackLockState = null;
 
 // 05-diagnostics.js (a content script) keeps its ring buffer in storage.session, which is

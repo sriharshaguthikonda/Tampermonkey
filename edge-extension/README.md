@@ -19,6 +19,11 @@ An Edge extension that converts ChatGPT conversations into speech with highlight
 
 ## Installation
 
+Version 1.35 coordinates speech across profiles in the same Windows sign-in session.
+When another chat finishes, you hear **one short chime at a sentence break**. Your
+reading continues and the reply stays in the shared list. Change this in
+**Shared reading → Playback & notifications**.
+
 ### Prerequisites
 - Microsoft Edge browser (version 88 or later)
 - Node.js and npm (for building the extension)
@@ -38,6 +43,11 @@ An Edge extension that converts ChatGPT conversations into speech with highlight
    - Open Edge and go to `edge://extensions/`
    - Enable "Developer mode" (toggle in the bottom left)
    - Click "Load unpacked" and select the `edge-extension` directory
+5. Open the extension and expand **Set up the Windows helper**. Copy the command
+   into PowerShell in the repository root. Choose **Retry** and reload your chat tabs.
+   Repeat for each different extension ID. See [setup and troubleshooting](../native-host/README.md).
+   Without the helper, explicitly choose **Independent mode** to use this profile
+   alone. Other profiles can speak at the same time in this mode.
 
 ## Dev vs Production builds
 
