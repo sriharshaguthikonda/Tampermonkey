@@ -59,6 +59,8 @@ static partial class Hub {
             state.active = state.items.Single(i => i.id == state.active.id);
             state.blocked = true;
         }
+        // A fresh process has no confirmed document for a suspended loop.
+        foreach (var i in state.items.Where(x => x.status=="parked")) i.status="interrupted";
         return state;
     }
 
@@ -123,6 +125,7 @@ static partial class Hub {
         if (tab > 0) documents.Remove(Address(profile,tab));
         else foreach (var key in documents.Keys.Where(k => k.StartsWith(profile+":")).ToArray()) documents.Remove(key);
         if (s.active != null && !Online(s.active)) s.blocked = true;
+        if (s.items.Any(x=>x.status=="parked" && !Online(x))) CancelReturn();
     }
 
     internal static void Drop(Action<string> send) {
@@ -163,6 +166,7 @@ static partial class Hub {
                 case "online":
                     if (!tab) return;
                     documents[addr]=m.doc;
+                    if (s.items.Any(x=>x.status=="parked" && !Online(x))) CancelReturn();
                     if (s.active!=null && !Online(s.active)) s.blocked=true;
                     if (s.blocked && Online(s.active)) Send(s.active,"yield","now");
                     break;
@@ -182,7 +186,7 @@ static partial class Hub {
                     }
                     if (s.items.Count>=100) {
                         var old=s.items.FirstOrDefault(i=>i!=s.active && i.id!=s.pendingId && !i.again && i.status=="unread");
-                        if (old==null) old=s.items.FirstOrDefault(i=>i!=s.active && i.id!=s.pendingId);
+                        if (old==null) old=s.items.FirstOrDefault(i=>i!=s.active && i.id!=s.pendingId && i.status!="parked");
                         if (old==null) return;
                         s.items.Remove(old);
                     }
@@ -231,6 +235,7 @@ static partial class Hub {
                     if (!new[]{"continue","queue","interrupt"}.Contains(m.mode) ||
                         !new[]{"none","chime","name","preview","summary"}.Contains(m.alert)) return;
                     if (!ApplyQuiet(m)) return;
+                    if (s.mode!=m.mode) CancelReturn();
                     s.mode=m.mode; s.alert=m.alert; s.resume=m.resume;
                     if (s.kind=="alert" && (s.alert=="none" || AlertsMuted())) Yield("mute","now");
                     foreach (var pending in s.items) {

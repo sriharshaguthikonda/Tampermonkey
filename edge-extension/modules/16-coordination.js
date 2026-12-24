@@ -162,7 +162,8 @@
         // Store an exact continuation at the end of a sentence. A manual switch uses the last word boundary.
         boundary(index, offset, loop = false) {
             if (!this.grant || (!loop && this.when !== 'sentence') || !this.when) return false;
-            this.halt(loop && this.when === 'loop',{paragraphIndex:index,startCharIndex:offset});
+            this.loopYield = loop && this.when === 'loop';
+            this.halt(this.loopYield,{paragraphIndex:index,startCharIndex:offset});
             return true;
         }
         halt(natural, position) {
@@ -181,12 +182,16 @@
             const pos = this.position || {paragraphIndex:saved.paragraphIndex,startCharIndex:saved.startCharIndex};
             const natural = this.natural ?? true;
             this.natural = this.position = undefined;
+            // The host decides whether to return after draining the queue.
+            // Keep the local document reference until its next state retires it.
+            const loop = !!this.loopYield;
+            this.loopYield = false;
             if (grant.kind === 'read' && ref) {
-                if (!natural) ref.resume = pos;
+                if (!natural || loop) ref.resume = pos;
                 else this.refs.delete(grant.item.id);
             }
             const paragraph = r.paragraphsList[pos.paragraphIndex];
-            const ack = {op:'stopped',token:grant.token,natural,loop:r.CONFIG.LOOP_ON_END,
+            const ack = {op:'stopped',token:grant.token,natural,loop,
                 paragraph:Math.max(0,ref?.node ? r.getAssistantParagraphs(ref.node).indexOf(paragraph) : pos.paragraphIndex),
                 offset:Math.max(0,pos.startCharIndex || 0)};
             const context = this.chime;

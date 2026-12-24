@@ -129,6 +129,29 @@ function setup() {
     c.halt(false);
     assert.equal(sent.at(-1).token,'newer');
 
+    // A pass that yields its turn is still resumable at its loop start.
+    const originalNode={isConnected:true};
+    const loopItem={id:'loopItem01',paragraph:0,offset:9};
+    c.refs.set(loopItem.id,{registered:true,node:originalNode});
+    c.grant={...grant,item:loopItem,token:'loopToken'};
+    c.when='loop';
+    r.CONFIG.LOOP_ON_END=false;
+    r.CONFIG.AUTO_READ_LOOP_CURRENT_MESSAGE=true;
+    r.paragraphsList=[{text:'loop source'}];
+    r.getAssistantParagraphs=()=>r.paragraphsList;
+    r.refreshParagraphsIfNeeded=()=>{};
+    r.resolveAutoReadStartForMessage=()=>({paragraphIndex:0,startCharIndex:9});
+    let restart;
+    r.readFromParagraph=(i,options)=>{restart=[i,options.startCharIndex]};
+    assert(c.boundary(0,9,true));
+    assert.equal(sent.at(-1).loop,true);
+    assert.equal(sent.at(-1).natural,true);
+    assert.equal(c.refs.get(loopItem.id)?.node,originalNode);
+    receive({...grant,item:loopItem,token:'returnedLoop'});
+    assert.deepEqual(restart,[0,9]);
+    c.halt(true);
+    receive({op:'state',health:'online',state:{items:[]},profile:'profileA1'});
+    assert(!c.refs.has(loopItem.id));
     let summaryCalls=0, announcement;
     context.chrome.runtime.sendMessage=async m=>{
         summaryCalls++;

@@ -86,7 +86,7 @@ async function exercise(a,b) {
     assert.equal(priority.item.id,'manualB21');
     b.send({op:'settings',mode:'queue',alert:'none',words:200,resume:true});
     await a.next('state',m=>m.state.mode==='queue' && m.state.words===100);
-    for (const id of ['queueA01','queueA01','queueA02']) a.send({op:'ready',id,auto:true});
+    for (const id of ['queueA01','queueA01']) a.send({op:'ready',id,auto:true});
     assert.equal((await a.next('alreadySeen')).id,'queueA01');
     assert.equal((await b.next('yield')).when,'loop');
     await a.none('grant');
@@ -95,9 +95,17 @@ async function exercise(a,b) {
         const queued=await a.next('grant');
         assert.equal(queued.item.id,id);
         assert.equal(queued.kind,'read');
-        if (id==='queueA01') assert.equal((await a.next('yield')).when,'loop');
-        a.send({op:'stopped',token:queued.token,natural:true});
+        // Even the last queued reply must not steal the original loop.
+        assert.equal((await a.next('yield')).when,'loop');
+        if (id==='queueA01') a.send({op:'ready',id:'queueA02',auto:true});
+        a.send({op:'stopped',token:queued.token,natural:true,loop:true});
     }
+    const original=await b.next('grant');
+    assert.equal(original.kind,'read');
+    assert.equal(original.item.id,priority.item.id);
+    assert.equal(original.item.offset,0);
+    assert.notEqual(original.token,priority.token);
+    b.send({op:'stopped',token:original.token,natural:true});
     a.send({op:'ready',id:'queueA01',auto:true});
     await a.none('grant');
     a.send({op:'settings',mode:'continue',alert:'none',words:20,resume:true});

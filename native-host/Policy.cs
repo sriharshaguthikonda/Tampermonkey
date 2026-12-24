@@ -62,8 +62,17 @@ static partial class Hub
         else if (i.status == "queued" && s.yieldReason == null) Yield("loop","loop");
     }
 
+    static void CancelReturn()
+    {
+        foreach (var i in s.items.Where(x => x.status == "parked")) {
+            i.status = "interrupted";
+            i.again = false;
+        }
+    }
+
     static void Manual(Item i)
     {
+        CancelReturn();
         if (i == s.active && s.kind == "read") return;
         s.paused = false;
         s.pendingId = i.id;
@@ -82,6 +91,15 @@ static partial class Hub
         s.active = null;
         s.token = s.kind = s.yieldReason = null;
         if (old.status != "playing") return; // An alert does not consume the reply.
+        // The reader supplied the start position of its next pass. A parked
+        // loop ranks behind the entire queue, including later arrivals.
+        if (natural && old.loop && reason == "loop" && s.mode == "queue" && Online(old)
+            && !s.items.Any(x => x.status == "parked")
+            && s.items.Any(x => x.status == "queued" && Online(x))) {
+            old.again = false;
+            old.status = "parked";
+            return;
+        }
         if (natural || reason == "skip") {
             s.items.Remove(old);
             return;
@@ -92,6 +110,7 @@ static partial class Hub
 
     static void Pause(bool stop)
     {
+        if (stop) CancelReturn();
         s.paused = true;
         s.pendingId = null;
         foreach (var i in s.items) {
@@ -106,6 +125,7 @@ static partial class Hub
 
     static void Skip()
     {
+        CancelReturn();
         if (s.active != null) Yield("skip","now");
     }
 
@@ -128,7 +148,7 @@ static partial class Hub
         Send(i,"grant",null);
         if (kind != "read") return;
         if (s.items.Any(x => x.notify && Online(x))) Yield("alert","sentence");
-        else if (s.items.Any(x => x.status=="queued" && Online(x))) Yield("loop","loop");
+        else if (s.items.Any(x => (x.status=="queued" || x.status=="parked") && Online(x))) Yield("loop","loop");
     }
 
     static void Pump()
@@ -140,7 +160,8 @@ static partial class Hub
         s.pendingId = null;
         next = next ?? s.items.LastOrDefault(x => x.status == "urgent" && Online(x));
         var read = s.items.LastOrDefault(x => x.again && Online(x))
-            ?? s.items.FirstOrDefault(x => x.status == "queued" && Online(x));
+            ?? s.items.FirstOrDefault(x => x.status == "queued" && Online(x))
+            ?? s.items.FirstOrDefault(x => x.status == "parked" && Online(x));
         var alert = s.items.FirstOrDefault(x => x.notify && x != read && Online(x));
         if (next == null && alert != null) Grant(alert, "alert");
         else if (next != null || read != null) Grant(next ?? read, "read");
