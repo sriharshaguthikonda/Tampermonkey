@@ -451,7 +451,8 @@ async function main() {
     await a.ui.locator('#ttsp-quiet').check();
     await a.ui.locator('#ttsp-from').fill('21:15');
     await a.ui.locator('#ttsp-until').fill('06:30');
-    await a.ui.locator('#ttsp').getByText('Save settings',{exact:true}).click();
+    // Let the last field autosave while it still has focus.
+    await b.ui.waitForFunction(()=>document.getElementById('ttsp-until').value==='06:30');
     await b.ui.waitForFunction(()=>document.getElementById('ttsp-mode').value==='queue');
     await b.ui.reload();
     await b.ui.waitForFunction(()=>document.getElementById('ttsp-words').value==='34');
@@ -460,7 +461,6 @@ async function main() {
     assert.equal(await b.ui.locator('#ttsp-from').inputValue(),'21:15');
     assert.equal(await b.ui.locator('#ttsp-until').inputValue(),'06:30');
     await a.ui.locator('#ttsp-quiet').uncheck();
-    await a.ui.locator('#ttsp').getByText('Save settings',{exact:true}).click();
     await b.ui.waitForFunction(()=>!document.getElementById('ttsp-quiet').checked);
     const independent=a.ui.getByLabel('Independent mode for this profile');
     await independent.check();
@@ -468,7 +468,7 @@ async function main() {
     await b.ui.getByText('Connected across profiles',{exact:true}).waitFor();
     await independent.uncheck();
     await a.ui.getByText('Connected across profiles',{exact:true}).waitFor();
-    console.log('PASS settings across reload and profile-local opt-out');
+    console.log('PASS settings autosave across profiles and reload, profile-local opt-out');
     if (process.env.TTS_NATIVE_VOICE_TEST==='1') {
         await x.page.locator('p').first().click();
         await y.page.locator('p').first().click();

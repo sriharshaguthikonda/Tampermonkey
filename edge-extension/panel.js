@@ -71,8 +71,7 @@
   sec.append(indRow, warn);
 
   var det = $('details'); det.append($('summary', 'Playback & notifications'), profLine, indRow, warn); sec.append(det);
-  var dirty = false;
-  det.addEventListener('input', function (e) { if (e.target !== ind) dirty = true; });
+  var dirty = false, online = false, saveTimer = null, pending = null;
   var selMode = document.createElement('select'), selAlert = document.createElement('select');
   ['continue', 'queue', 'interrupt'].forEach(function (m) { selMode.add(new Option({continue:'Keep reading · leave others unread',queue:'Queue in completion order',interrupt:'Switch at the next sentence'}[m], m)); });
   ['none', 'chime', 'name', 'preview', 'summary'].forEach(function (a) { selAlert.add(new Option({none:'None',chime:'Short chime',name:'Speak chat name',preview:'Chat name and preview',summary:'Chat name and local summary'}[a], a)); });
@@ -100,16 +99,43 @@
   det.append(mkRow('Mute notifications', mute), mkRow('Use quiet hours', quiet),
     mkRow('From', from), mkRow('Until', until),
     $('p','Quiet hours use local time. Muting only affects alerts. Replies still appear and your playback policy still applies.'));
-  var bSave = mk('Save settings', function () {
+  function saveSettings(report) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    if (!online || !port) return;
     until.setCustomValidity(quiet.checked && (!from.value || !until.value || from.value === until.value)
       ? 'Choose different start and end times for quiet hours.' : '');
-    if (!until.reportValidity()) return;
+    if (!numWords.value || !numWords.validity.valid || !until.validity.valid) {
+      if (report) {
+        if (numWords.value && numWords.validity.valid) until.reportValidity();
+        else numWords.reportValidity();
+      }
+      return;
+    }
+    var next = { mode: selMode.value, alert: selAlert.value, words: Number(numWords.value),
+      resume: chkResume.checked, mute: mute.checked, quietEnabled: quiet.checked,
+      quietFrom: from.value ? minutes(from) : 1320, quietUntil: until.value ? minutes(until) : 420 };
     dirty = false;
-    send({ op: 'settings', mode: selMode.value, alert: selAlert.value,
-      words: Math.min(100, Math.max(10, parseInt(numWords.value, 10) || 20)), resume: chkResume.checked,
-      mute: mute.checked, quietEnabled: quiet.checked, quietFrom: from.value ? minutes(from) : 1320,
-      quietUntil: until.value ? minutes(until) : 420 });
+    if (pending && matches(next, pending)) return;
+    pending = next;
+    send({ op: 'settings', ...next });
+  }
+  function matches(state, settings) {
+    return Object.keys(settings).every(key => state[key] === settings[key]);
+  }
+  [selMode, selAlert, numWords, chkResume, mute, quiet, from, until].forEach(function (control) {
+    control.addEventListener('input', function () {
+      dirty = true;
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(function () { saveSettings(false); }, 300);
+    });
+    control.addEventListener('change', function () {
+      dirty = true;
+      saveSettings(false);
+    });
   });
+  window.addEventListener('pagehide', function () { if (dirty) saveSettings(false); });
+  var bSave = mk('Save settings', function () { saveSettings(true); });
   det.append(bSave);
   var diagnostics = $('details');
   var clear = mk('Clear events', function () {
@@ -139,7 +165,7 @@
       return;
     }
     if (!msg || msg.op !== 'state') return;
-    var online = msg.health === 'online';
+    online = msg.health === 'online';
     conn.textContent = online ? 'Connected across profiles' : msg.health;
     conn.className = online ? 'ttsp-row' : 'ttsp-row ttsp-warn';
     profLine.textContent = 'This profile · ' + (msg.profile || '').slice(0,8);
@@ -148,7 +174,11 @@
     var s = msg.state || {};
     if (s.mute) conn.textContent += ' · alerts muted';
     else if (s.quietEnabled) conn.textContent += ' · quiet hours ' + timeString(s.quietFrom) + '–' + timeString(s.quietUntil);
-    if (!dirty && online) {
+    // An older broadcast from the helper must not undo a newer local edit.
+    if (pending && online && matches(s, pending)) pending = null;
+    if (!online && pending) { pending = null; dirty = true; }
+    if (online && dirty && !saveTimer) saveSettings(false);
+    if (!dirty && !pending && online) {
       setIfBlur(selMode, s.mode); setIfBlur(selAlert, s.alert);
       setIfBlur(numWords, s.words); setIfBlur(chkResume, s.resume, 'checked');
       setIfBlur(mute, !!s.mute, 'checked'); setIfBlur(quiet, !!s.quietEnabled, 'checked');
@@ -189,6 +219,8 @@
     port.onMessage.addListener(render);
     port.onDisconnect.addListener(function () {
       port = null;
+      online = false;
+      if (pending) { pending = null; dirty = true; }
       conn.textContent = 'Disconnected - retrying...';
       setTimeout(connect, 2000);
     });
