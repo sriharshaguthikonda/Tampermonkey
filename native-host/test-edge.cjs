@@ -147,6 +147,39 @@ async function fixture(owner, label) {
     await run('setup');
     return {run,until,page};
 }
+async function overlayModes(a) {
+    const {page}=await fixture(a,'Overlay');
+    const panel=page.locator('#tts-control-panel');
+    const handle=panel.locator('#tts-overlay-handle');
+    const details=panel.locator('#tts-overlay-controls');
+    const mode=name=>panel.getByRole('button',{name,exact:true});
+    await page.setViewportSize({width:320,height:540});
+    await page.evaluate(()=>document.documentElement.classList.remove('tts-overlay-hidden'));
+    await mode('Keep collapsed').click();
+    assert(await details.isHidden());
+    await page.reload();
+    await page.evaluate(()=>document.documentElement.classList.remove('tts-overlay-hidden'));
+    await handle.waitFor();
+    await details.waitFor({state:'hidden'});
+    await handle.press('Enter');
+    await mode('Keep open').click();
+    await page.mouse.move(1,1);
+    await delay(4250);
+    assert(await details.isVisible());
+    const rate=await panel.locator('#tts-speed').inputValue();
+    await mode('Reset preview').click();
+    assert.equal(await mode('Auto-collapse').getAttribute('aria-pressed'),'true');
+    assert.equal(await panel.locator('#tts-speed').inputValue(),rate);
+    await page.mouse.move(1,1);
+    await details.waitFor({state:'hidden',timeout:6500});
+    await handle.click();
+    await mode('Keep open').click();
+    const rect=await panel.boundingBox();
+    assert(rect.x>=0 && rect.x+rect.width<=320 && rect.y+rect.height<=540);
+    await page.close();
+    console.log('PASS overlay modes, reload, keyboard, four-second timeout, narrow viewport and scoped reset');
+}
+
 async function completion(a,b) {
     const page=await a.context.newPage();
     const url='https://chatgpt.com/c/tts-synthetic';
@@ -257,6 +290,8 @@ async function main() {
     }
     console.log('PASS Edge host registration, merge, scoped uninstall, two profiles and defaults');
     if (process.env.TTS_WORKER_TEST==='only') return serviceWorkerRestart(a,b);
+    await overlayModes(a);
+    if (process.env.TTS_OVERLAY_ONLY) return;
     await completion(a,b);
     const x=await fixture(a,'Alpha'), y=await fixture(b,'Beta');
     assert.notEqual((await x.run()).profile,(await y.run()).profile);

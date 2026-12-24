@@ -26,6 +26,89 @@
         // (See refactor_plan.md section B.1 for the canonical section list.)
         // =============================================================================
 
+        installOverlayModes(panel, load, save, resetPosition) {
+            const handle = panel.querySelector('#tts-overlay-handle');
+            const controls = panel.querySelector('#tts-overlay-controls');
+            const bar = controls.firstElementChild;
+            const buttons = bar.querySelectorAll('[data-mode]');
+            const width = panel.style.width;
+            let mode = 'auto', timer, hovering = false, dragging = false, edited = false;
+            panel.style.maxHeight = 'calc(100vh - 32px)';
+            panel.style.overflowY = 'auto';
+
+            const show = expanded => {
+                controls.hidden = !expanded;
+                handle.setAttribute('aria-expanded', String(expanded));
+                handle.textContent = expanded ? 'â–¾' : 'â–¸';
+                panel.style.width = expanded ? width : '114px';
+                panel.scrollTop = 0;
+                // Measure only the current layout. Never save a temporary clamp.
+                const rect = panel.getBoundingClientRect();
+                panel.style.left = Math.max(8, Math.min(rect.left, innerWidth - rect.width - 8)) + 'px';
+                panel.style.top = Math.max(8, Math.min(rect.top, innerHeight - rect.height - 8)) + 'px';
+            };
+            const arm = () => {
+                clearTimeout(timer);
+                if (mode === 'open' || controls.hidden || hovering || dragging) return;
+                timer = setTimeout(() => {
+                    if (panel.isConnected && !panel.querySelector(':focus-visible')) show(false);
+                }, 4000);
+            };
+            const select = value => {
+                mode = ['closed', 'open'].includes(value) ? value : 'auto';
+                for (const button of buttons) {
+                    const active = button.dataset.mode === mode;
+                    button.setAttribute('aria-pressed', String(active));
+                    button.style.fontWeight = active ? 'bold' : 'normal';
+                    button.style.background = active ? 'rgba(100, 155, 230, .32)' : 'transparent';
+                }
+                show(mode !== 'closed');
+                arm();
+            };
+            for (const button of [handle, ...bar.children]) {
+                button.style.cssText = 'font:inherit;font-size:11px;line-height:1.3;cursor:pointer;color:inherit;background:transparent;border:1px solid currentColor;border-radius:4px;padding:4px 2px;min-width:23px';
+                button.addEventListener('mousedown', e => e.stopPropagation());
+            }
+            handle.addEventListener('click', () => {
+                show(controls.hidden);
+                arm();
+            });
+            bar.addEventListener('click', event => {
+                const button = event.target.closest('button');
+                if (!button) return;
+                edited = true;
+                select(button.dataset.mode || 'auto');
+                if (!button.dataset.mode) resetPosition();
+                if (controls.hidden) handle.focus({preventScroll:true});
+                save(mode);
+            });
+            panel.addEventListener('pointerenter', e => { hovering = e.pointerType !== 'touch'; arm(); });
+            panel.addEventListener('pointerleave', () => { hovering = false; arm(); });
+            panel.addEventListener('pointerdown', () => {
+                if (dragging) return;
+                dragging = true;
+                clearTimeout(timer);
+                const released = () => {
+                    dragging = false;
+                    window.removeEventListener('pointerup', released, true);
+                    window.removeEventListener('pointercancel', released, true);
+                    arm();
+                };
+                window.addEventListener('pointerup', released, true);
+                window.addEventListener('pointercancel', released, true);
+            });
+            panel.addEventListener('focusin', arm);
+            panel.addEventListener('focusout', arm);
+            panel.addEventListener('keydown', e => {
+                if (e.key === 'Escape' && mode !== 'open') {
+                    show(false);
+                    handle.focus({preventScroll:true});
+                }
+            });
+            select('auto');
+            load(value => { if (!edited && value) select(value); });
+        },
+
         createUI() {
             document.documentElement.style.setProperty('--tts-focus-fade-ms', `${this.CONFIG.NAV_FOCUS_FADE_MS}ms`);
             // S3.12: forced user-select targets come from pack data on chatgpt.com (no site
@@ -110,10 +193,18 @@
             const uiPanel = document.createElement('div');
             uiPanel.id = 'tts-control-panel';
             uiPanel.setAttribute('data-tts-ui', 'true');
-            uiPanel.setAttribute('aria-hidden', 'true');
             uiPanel.style.cssText = `position: fixed; top: 80px; left: 10%; width: 180px; padding: 8px; background: var(--tts-ui-panel-bg); color: var(--tts-ui-panel-text); border: 1px solid var(--tts-ui-panel-border); font-family: Arial, sans-serif; font-size: 13px; border-radius: 6px; cursor: move; z-index: 2147483647; user-select: none; -webkit-user-select: none;`;
             uiPanel.innerHTML = `
-                <div style="font-weight:bold; text-align:center; margin-bottom: 5px;">TTS Reader</div>
+                <div style="font-weight:bold;display:flex;align-items:center;justify-content:space-between;gap:6px">
+                    TTS Reader<button id="tts-overlay-handle" type="button" aria-controls="tts-overlay-controls" aria-label="Toggle reader controls">â–¾</button>
+                </div>
+                <div id="tts-overlay-controls">
+                <div role="group" aria-label="Overlay mode" style="display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:6px 0">
+                    <button type="button" data-mode="auto">Auto-collapse</button>
+                    <button type="button" data-mode="closed">Keep collapsed</button>
+                    <button type="button" data-mode="open">Keep open</button>
+                    <button type="button" title="Restore the default overlay position and Auto-collapse">Reset preview</button>
+                </div>
                 <label for="tts-speed" style="display:block; margin-bottom:4px;">Speed: <span id="speed-value">${this.CONFIG.SPEECH_RATE.toFixed(1)}</span>x</label>
                 <input type="range" id="tts-speed" min="0.5" max="5" step="0.1" value="${this.CONFIG.SPEECH_RATE}" style="width:100%;">
                 <label for="tts-highlight-toggle" style="display:flex; align-items:center; gap:6px; margin-top:6px; cursor:pointer;"><input type="checkbox" id="tts-highlight-toggle" ${this.CONFIG.WORD_HIGHLIGHT_ENABLED ? 'checked' : ''} style="margin:0;">🖍️ Word highlight</label>
@@ -140,10 +231,19 @@
                     <button id="tts-copy-transcript-btn" type="button" style="flex:1; padding:4px 8px; background: rgba(255,255,255,0.2); border: none; color: #fff; cursor: pointer; border-radius: 3px;">Copy transcript</button>
                     <button id="tts-copy-selection-btn" type="button" style="flex:1; padding:4px 8px; background: rgba(255,255,255,0.2); border: none; color: #fff; cursor: pointer; border-radius: 3px;">Copy selection</button>
                 </div>
+                </div>
             `;
             document.body.appendChild(uiPanel);
             this.overlayPanel = uiPanel;
             this.applyOverlayPanelPosition(this.CONFIG.OVERLAY_POSITION);
+            const modeKey = 'ttsOverlayMode:' + this.settingsProfile;
+            if (uiPanel.querySelector) this.installOverlayModes(uiPanel,
+                done => chrome.storage.local.get(modeKey, items => {
+                    if (!chrome.runtime.lastError) done(items?.[modeKey]);
+                }),
+                mode => chrome.storage.local.set({[modeKey]: mode}).catch(() =>
+                    this.showNotification('Could not save overlay mode')),
+                () => this.setOverlayPosition(null, {persist:true, silent:true}));
 
             const speedInput = document.getElementById('tts-speed');
             speedInput.addEventListener('input', e => {
