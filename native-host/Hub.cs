@@ -17,6 +17,8 @@ public class Item {
 
 public class State {
     public string mode = "continue", alert = "chime", token, kind, pendingId, yieldReason;
+    public int quietFrom = 1320, quietUntil = 420;
+    public bool quietEnabled, mute;
     public bool paused, blocked, resume = true;
     public int words = 20;
     public Item active;
@@ -26,6 +28,8 @@ public class State {
 }
 
 public class Message {
+    public int quietFrom = 1320, quietUntil = 420;
+    public bool quietEnabled, mute;
     public string op, id, token, profile, doc, title, mode, alert, connection, request;
     public int v, tab, words, paragraph, offset;
     public bool auto, natural, loop, resume, unstarted;
@@ -91,6 +95,7 @@ static partial class Hub {
         Save();
         var packet = json.Serialize(new {v=1, op="state", epoch, seq=++seq,
             state=new {s.mode, s.alert, s.words, s.resume, s.paused, s.blocked, s.kind,
+            s.quietFrom, s.quietUntil, s.quietEnabled, s.mute,
             active=View(s.active), items=s.items.Select(View).ToArray()}});
         var work = outbound.ToArray();
         outbound.Clear();
@@ -225,7 +230,9 @@ static partial class Hub {
                 case "settings":
                     if (!new[]{"continue","queue","interrupt"}.Contains(m.mode) ||
                         !new[]{"none","chime","name","preview","summary"}.Contains(m.alert)) return;
+                    if (!ApplyQuiet(m)) return;
                     s.mode=m.mode; s.alert=m.alert; s.resume=m.resume;
+                    if (s.kind=="alert" && (s.alert=="none" || AlertsMuted())) Yield("mute","now");
                     foreach (var pending in s.items) {
                         if (m.alert=="none") pending.notify=false;
                         if ((m.mode!="queue" && pending.status=="queued") ||

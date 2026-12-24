@@ -23,6 +23,8 @@ Use **Shared reading → Playback & notifications**. Save once to change the sha
 
 The default alert is a short chime at a sentence break. Alternatives are silence, the chat name, the name with a preview or the name with a local summary. Silence still tracks replies. Several completions in a single sentence can share a chime. An immediate full read skips the matching notification. The preview and summary target 20 words, adjustable from 10 to 100.
 
+**Mute notifications** silences alerts across participating profiles until you turn it off. **Use quiet hours** silences alerts on a daily schedule in local time. Both start off. The suggested schedule starts at 22:00 and allows alerts again at 07:00. Muted alerts do not play later. Replies still appear in the list, and queue or switch mode can still start a full reading. Use **Pause** to suspend automatic playback too.
+
 Summary is opt-in. It sends at most 4,000 characters to an already loaded LM Studio language model at `http://127.0.0.1:1234`. If unavailable or slow, the reader uses an excerpt. Spoken notifications use the existing voice settings. Choose a local voice or local speech server if text must remain on the PC.
 
 ### Controls and recovery
@@ -45,6 +47,8 @@ The registration is under each selected browser's current-user `NativeMessagingH
 The last uninstall removes the matching executable and leaves local reading state intact. To reset that state, first close all readers and wait for the helper to exit. Move the applicable `%LOCALAPPDATA%\TTSReader\session-<session ID>.json` aside.
 
 The helper stores settings, profile and document IDs, tab numbers, opaque reply hashes, playback offsets, the last grant and up to 100 entries and 512 recent IDs. At capacity it retires old unread items first. Chat titles are transient labels in participating extension panels. Reply bodies remain in their source tabs except when passed to the selected speech or summary service. The helper does not log chat text. Reopening a different Windows session can give a different reading list.
+
+For a handoff problem, open **Playback & notifications → Playback diagnostics** in each affected profile soon after it happens. **Download events** saves up to 100 recent events from that profile as JSON. Each row contains a timestamp, event type, playback type, backend and temporary labels for the profile, tab and reading. This export excludes chat titles, text, URLs and raw identifiers. **Clear events** or a service worker restart clears the in-memory log and resets its labels. Any files already downloaded remain on disk.
 
 ### Protocol and checks
 

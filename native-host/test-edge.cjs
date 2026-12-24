@@ -207,6 +207,31 @@ async function serviceWorkerRestart(a,b) {
     await source.until(s=>!s.speaking);
     console.log('PASS Edge MV3 worker termination, owner cancellation, reconnect and manual resume');
 }
+async function verifyDiagnostics(a, profile) {
+    await a.ui.getByText('Playback diagnostics',{exact:true}).click();
+    const download = async () => {
+        const next=a.ui.waitForEvent('download');
+        await a.ui.getByText('Download events',{exact:true}).click();
+        const file=await next;
+        assert.equal(file.suggestedFilename(),'tts-playback-events.json');
+        return JSON.parse(fs.readFileSync(await file.path(),'utf8'));
+    };
+    const rows=await download();
+    assert.ok(rows.length>0 && rows.length<=100);
+    for (const op of ['grant','yield','start','cancel','stopped']) assert.ok(rows.some(r=>r.op===op),op);
+    for (const row of rows) {
+        assert.deepEqual(Object.keys(row).sort(),['backend','kind','op','profile','tab','token','ts']);
+        if (row.profile) assert.match(row.profile,/^p\d+$/);
+        if (row.token) assert.match(row.token,/^g\d+$/);
+        if (row.tab) assert.match(row.tab,/^t\d+$/);
+    }
+    const serialized=JSON.stringify(rows);
+    assert.ok(!serialized.includes(profile));
+    assert.doesNotMatch(serialized,/Alpha|Beta|Fixture|127\.0\.0\.1|synthetic|chatgpt\.com|sampleReply|First complete/i);
+    await a.ui.getByText('Clear events',{exact:true}).click();
+    assert.deepEqual(await download(),[]);
+    console.log('PASS scoped playback diagnostic download, anonymous labels and clear');
+}
 async function main() {
     prepare();
     const a=await open('prod','options.html');
@@ -287,14 +312,24 @@ async function main() {
     await x.until(s=>!s.speaking);
     console.log('PASS Web Audio source closed before replacement browser speech');
     await a.ui.getByText('Playback & notifications',{exact:true}).click();
+    await verifyDiagnostics(a,(await x.run()).profile);
     await a.ui.locator('#ttsp-mode').selectOption('queue');
     await a.ui.locator('#ttsp-alert').selectOption('preview');
     await a.ui.locator('#ttsp-words').fill('34');
+    await a.ui.locator('#ttsp-quiet').check();
+    await a.ui.locator('#ttsp-from').fill('21:15');
+    await a.ui.locator('#ttsp-until').fill('06:30');
     await a.ui.locator('#ttsp').getByText('Save settings',{exact:true}).click();
     await b.ui.waitForFunction(()=>document.getElementById('ttsp-mode').value==='queue');
     await b.ui.reload();
     await b.ui.waitForFunction(()=>document.getElementById('ttsp-words').value==='34');
     assert.equal(await b.ui.locator('#ttsp-alert').inputValue(),'preview');
+    assert.equal(await b.ui.locator('#ttsp-quiet').isChecked(),true);
+    assert.equal(await b.ui.locator('#ttsp-from').inputValue(),'21:15');
+    assert.equal(await b.ui.locator('#ttsp-until').inputValue(),'06:30');
+    await a.ui.locator('#ttsp-quiet').uncheck();
+    await a.ui.locator('#ttsp').getByText('Save settings',{exact:true}).click();
+    await b.ui.waitForFunction(()=>!document.getElementById('ttsp-quiet').checked);
     const independent=a.ui.getByLabel('Independent mode for this profile');
     await independent.check();
     await a.ui.getByText('Independent playback',{exact:true}).waitFor();

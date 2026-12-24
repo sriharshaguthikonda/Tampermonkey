@@ -1060,11 +1060,15 @@
                     };
                 }
 
+                utterance.onstart = () => {
+                    if (!this.isStaleUtterance(utterance)) this.channel?.audio('start','browser');
+                };
                 utterance.onend = () => {
                     if (this.isStaleUtterance(utterance)) {
                         this.logPlaybackGuardEvent('stale-utterance-ignored', { phase: 'triggerTTS.onend' });
                         return;
                     }
+                    this.channel?.audio('end','browser');
                     this.ttsActive = false;
                     if (onComplete && this.continuousReadingActive) {
                         onComplete();
@@ -1813,6 +1817,7 @@
                 if (this.serverCurrentSource === source) {
                     this.serverCurrentSource = null;
                 }
+                this.channel?.audio('end','server');
                 const following = state.sentences[sentenceIndex + 1];
                 if (this.coordinated?.() && following && this.channel.boundary(state.paragraphIndex,following.startOffset)) return;
                 this.logPlaybackGuardEvent('server-sentence-source-ended', {
@@ -1872,6 +1877,7 @@
                     try {
                         if (this.coordinated?.() && !this.channel.allowed()) return;
                         source.start(0);
+                        this.channel?.audio('start','server');
 
                         // Look-ahead scheduling: schedule next sentence during playback
                         const nextIndex = sentenceIndex + 1;
@@ -2178,6 +2184,7 @@
             this.serverCurrentSource = source;
             source.onended = () => {
                 if (sessionId !== this.playbackSessionId) return;
+                this.channel?.audio('end','server');
                 if (this.serverCurrentSource === source) {
                     this.serverCurrentSource = null;
                 }
@@ -2194,6 +2201,7 @@
                     if (sessionId !== this.playbackSessionId) return;
                     if (this.coordinated?.() && !this.channel.allowed()) return;
                     source.start(0);
+                    this.channel?.audio('start','server');
                 })
                 .catch(() => {
                     if (sessionId !== this.playbackSessionId) return;

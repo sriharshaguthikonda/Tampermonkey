@@ -190,11 +190,57 @@ const pauseDuringAlert = async (a, b) => {
     a.send({op:"stopped",token:r.token,natural:false});
 };
 
+async function notificationPolicy(a,b) {
+    const muted={op:'settings',mode:'continue',alert:'chime',words:20,resume:true,mute:true};
+    a.send(muted);
+    a.send({op:'manual',id:'quietA001'});
+    const reading=await a.next('grant');
+    b.send({op:'ready',id:'silentB01',auto:true});
+    const unread=m=>m.state.items.some(i=>i.id==='silentB01' && i.status==='unread');
+    await b.next('state',m=>m.state.mute && unread(m));
+    await a.none('yield',120);
+    await b.none('grant',120);
+    b.send({...muted,mode:'queue',alert:'preview'});
+    b.send({op:'ready',id:'quietB002',auto:true});
+    const y=await a.next('yield');
+    assert.equal(y.when,'loop','mute allows queue handoff without an alert');
+    a.send({op:'stopped',token:reading.token,natural:true});
+    const queued=await b.next('grant');
+    assert.equal(queued.kind,'read');
+    assert.equal(queued.item.id,'quietB002');
+    b.send({op:'stopped',token:queued.token,natural:true});
+    b.send({...muted,mute:false,alert:'none'});
+    await a.next('state',m=>unread(m) && !m.state.active && !m.state.mute && m.state.alert==='none');
+}
+
 async function main() {
     const compiler=path.join(process.env.WINDIR,'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
+    // Compile the clock checks into the isolated test executable, with no production clock override.
+    const clock=path.join(root,'ClockTest.cs');
+    fs.writeFileSync(clock,`static partial class Hub {
+        public static int CheckClock() {
+            var m=new Message {quietEnabled=true,quietFrom=1320,quietUntil=420};
+            if(!ApplyQuiet(m) || !QuietAt(1320) || !QuietAt(0) || !QuietAt(419) || QuietAt(420) || QuietAt(1319)) return 10;
+            m.quietFrom=600; m.quietUntil=600;
+            if(ApplyQuiet(m) || !QuietAt(0)) return 11;
+            m.quietUntil=660;
+            if(!ApplyQuiet(m) || QuietAt(599) || !QuietAt(600) || QuietAt(660)) return 12;
+            m.quietUntil=1440;
+            if(ApplyQuiet(m) || QuietAt(660)) return 13;
+            m.quietEnabled=false; m.quietUntil=660;
+            return ApplyQuiet(m) && !QuietAt(600) ? 0 : 14;
+        }
+    }
+    class ClockTest {
+        public static int Main(string[] args) {
+            return args.Length==1 && args[0]=="--clock-test" ? Hub.CheckClock() : Program.Main(args);
+        }
+    }`);
     child.execFileSync(compiler,['/nologo','/target:exe','/define:TEST,SHORT_LEASE','/r:System.Web.Extensions.dll','/out:'+exe,
+        '/main:ClockTest',clock,
         ...fs.readdirSync(__dirname).filter(f=>f.endsWith('.cs')).map(f=>path.join(__dirname,f))],
         {windowsHide:true,stdio:'inherit'});
+    assert.equal(child.spawnSync(exe,['--clock-test'],{windowsHide:true}).status,0,'quiet hours boundaries');
     fs.writeFileSync(path.join(root,'Edge.json'),JSON.stringify({
         name:'com.chatgptttsreader.coordinator',path:exe,allowed_origins:[origin]
     }));
@@ -206,6 +252,7 @@ async function main() {
     await exercise(a,b);
     await interruptTest(a,b);
     await pauseDuringAlert(a,b);
+    await notificationPolicy(a,b);
     a.send({op:'manual',id:'disconnectA',title:'Transient title'});
     const g=await a.next('grant');
     a.proc.stdin.end();

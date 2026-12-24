@@ -1,4 +1,5 @@
 // MV3 service worker. Tabs never receive native messaging access or choose their address.
+import {recordSpeechEvent, speechEvents, clearSpeechEvents} from './speech-events.js';
 const HOST = 'com.chatgptttsreader.coordinator';
 const pages = new Map(), panels = new Set();
 let native, profile, independent, health = 'Connecting', state, epoch, seq = 0;
@@ -30,6 +31,11 @@ function register(page) {
 }
 function lost(reason) {
     const prior = native;
+    if (epoch) recordSpeechEvent('disconnected',{profile});
+    for (const page of pages.values()) {
+        page.grant = null;
+        page.summaryToken = null;
+    }
     native = epoch = state = null;
     prior?.disconnect();
     health = reason;
@@ -59,6 +65,13 @@ function connect() {
         epoch = m.epoch;
         seq = m.seq;
         if (m.op === 'state') {
+            if (first) recordSpeechEvent('connected',{profile});
+            const before = new Map(state?.items.map(i=>[i.id,i.status]));
+            for (const item of m.state.items) {
+                if (['queued','interrupted'].includes(item.status) && before.get(item.id)!==item.status) {
+                    recordSpeechEvent(item.status,item);
+                }
+            }
             health = 'online';
             attempts = 0;
             state = m.state;
@@ -68,7 +81,10 @@ function connect() {
         }
         if (m.op === 'alreadySeen' || m.op === 'renewed') {
             const source = pages.get(m.tab);
-            if (source && source.doc === m.doc) post(source.port,m);
+            if (source && source.doc === m.doc) {
+                recordSpeechEvent(m.op==='renewed'?'heartbeat':'duplicate',{profile,tab:m.tab},m);
+                post(source.port,m);
+            }
             return;
         }
         const page = pages.get(m.item?.tab);
@@ -76,6 +92,8 @@ function connect() {
         if (m.op === 'focus') {
             chrome.tabs.update(page.tab, {active:true}).then(t => chrome.windows.update(t.windowId,{focused:true})).catch(()=>{});
         } else if (['grant','yield'].includes(m.op)) {
+            recordSpeechEvent(m.op,m.item,m);
+            if (m.op==='grant') page.grant = {token:m.token,kind:m.kind};
             if (m.op === 'grant') page.summaryToken = m.kind==='alert' && m.alert==='summary' ? m.token : null;
             post(page.port,m);
         }
@@ -132,6 +150,8 @@ chrome.runtime.onConnect.addListener(port => {
         await initialized;
         if (closed || !m || typeof m.op !== 'string') return;
         if (panel) {
+            if (m.op === 'events') post(port,{op:'events',rows:speechEvents()});
+            if (m.op === 'clearEvents') clearSpeechEvents();
             if (m.op === 'retry') { attempts=0; clearTimeout(retry); connect(); }
             if (m.op === 'independent' && typeof m.enabled === 'boolean') {
                 if (state?.active?.profile === profile || state?.blocked) return status();
@@ -150,9 +170,21 @@ chrome.runtime.onConnect.addListener(port => {
             if (epoch) register(page);
             status();
             connect();
-        } else if (page && pages.get(tab) === page && ['manual','ready','stopped','bind','stop','pause','resume','heartbeat'].includes(m.op)) {
-            if (m.op === 'stopped') page.summaryToken = null;
-            send({...m, tab, doc:page.doc});
+        } else if (page && pages.get(tab) === page) {
+            if (m.op==='audio' && page.grant && page.grant.token===m.token &&
+                ['start','end','cancel'].includes(m.event)) {
+                recordSpeechEvent(m.event,{profile,tab},page.grant,m.backend);
+                return;
+            }
+            if (!['manual','ready','stopped','bind','stop','pause','resume','heartbeat'].includes(m.op)) return;
+            if (['manual','ready','stopped'].includes(m.op)) recordSpeechEvent(m.op,{profile,tab},m);
+            if (m.op === 'stopped' && page.grant?.token === m.token) {
+                page.summaryToken = null;
+                page.grant = null;
+            }
+            // Forward only protocol fields. Panel commands are extension-page only.
+            const {op,id,title,auto,token,natural,paragraph,offset,loop,unstarted}=m;
+            send({op,id,title,auto,token,natural,paragraph,offset,loop,unstarted,tab,doc:page.doc});
         }
     });
     initialized.then(() => {

@@ -33,6 +33,19 @@ function setup() {
     return {reader,node,sent,receive,disconnect,context};
 }
 (async()=>{
+    const moduleText=fs.readFileSync(__dirname+'/edge-extension/speech-events.js','utf8');
+    const events=await import('data:text/javascript;base64,'+Buffer.from(moduleText).toString('base64'));
+    const secret={profile:'private-profile',token:'private-grant',tab:12345678,kind:'private',
+        url:'https://example.test/private',title:'private',text:'private'};
+    assert.equal(events.recordSpeechEvent('private',secret,secret,'private'),null);
+    for (let i=0;i<140;i++) events.recordSpeechEvent('grant',secret,secret,'private');
+    const rows=events.speechEvents();
+    assert.equal(rows.length,100);
+    assert.doesNotMatch(JSON.stringify(rows),/private|https|12345678/);
+    rows[0].op='changed';
+    assert.equal(events.speechEvents()[0].op,'grant');
+    events.clearSpeechEvents();
+    assert.deepEqual(events.speechEvents(),[]);
     const {reader:r,node,sent,receive,disconnect,context}=setup();
     const c=r.channel;
     let count=0;
@@ -101,6 +114,20 @@ function setup() {
     await delay(130);
     assert.equal(sent.at(-1).token,'undelivered');
     assert.equal(sent.at(-1).unstarted,true);
+    // An old poll completing after a replacement grant cannot release that grant.
+    r.speechSynthesis.pending=true;
+    receive({...lost,token:'polling'});
+    assert.equal(c.draining.token,'polling');
+    c.request(()=>{});
+    const newer={...grant,item:{id:sent.at(-1).id},token:'newer'};
+    receive(newer);
+    r.speechSynthesis.pending=false;
+    await delay(150);
+    assert.equal(c.draining,null);
+    assert.equal(c.grant.token,'newer');
+    assert.ok(!sent.some(m=>m.op==='stopped' && m.token==='polling'));
+    c.halt(false);
+    assert.equal(sent.at(-1).token,'newer');
 
     let summaryCalls=0, announcement;
     context.chrome.runtime.sendMessage=async m=>{

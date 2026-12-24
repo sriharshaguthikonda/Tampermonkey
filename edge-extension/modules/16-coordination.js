@@ -144,6 +144,11 @@
             this.halt(false);
             return false;
         }
+        audio(event,backend) {
+            if (!this.grant) return;
+            this.backend = event === 'start' ? backend : null;
+            this.send({op:'audio',event,backend,token:this.grant.token});
+        }
         request(start) {
             if (this.grant) return start(this.allowed());
             const id = crypto.randomUUID();
@@ -169,6 +174,7 @@
             const grant = this.grant;
             if (!grant) return;
             const r = this.reader;
+            if (this.backend) this.audio('cancel',this.backend);
             this.grant = null;
             clearInterval(this.heartbeat);
             const ref = this.refs.get(grant.item.id);
@@ -218,8 +224,12 @@
                 gain.gain.exponentialRampToValueAtTime(Math.max(0.001,r.getSpeechVolume()*0.1),ctx.currentTime+0.012);
                 gain.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+0.16);
                 const done = () => { if (this.grant === m) this.halt(true); };
-                tone.onended = done;
+                tone.onended = () => {
+                    if (this.grant === m) this.audio('end','chime');
+                    done();
+                };
                 tone.start();
+                this.audio('start','chime');
                 tone.stop(ctx.currentTime+0.17);
                 setTimeout(done,1200);
                 await ctx.resume();

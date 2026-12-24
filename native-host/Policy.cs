@@ -1,8 +1,35 @@
+using System;
 using System.Linq;
 
 // All methods run under Hub.gate. Only Finish can retire a live grant.
 static partial class Hub
 {
+    // Half-open local time interval. A later start crosses midnight.
+    static bool QuietAt(int minutes)
+    {
+        if (!s.quietEnabled || s.quietFrom == s.quietUntil) return false;
+        return s.quietFrom < s.quietUntil
+            ? minutes >= s.quietFrom && minutes < s.quietUntil
+            : minutes >= s.quietFrom || minutes < s.quietUntil;
+    }
+
+    static bool AlertsMuted()
+    {
+        DateTime now = DateTime.Now;
+        return s.mute || QuietAt(now.Hour * 60 + now.Minute);
+    }
+
+    static bool ApplyQuiet(Message m)
+    {
+        if (m.quietFrom < 0 || m.quietFrom > 1439 || m.quietUntil < 0 || m.quietUntil > 1439) return false;
+        if (m.quietEnabled && m.quietFrom == m.quietUntil) return false;
+        s.quietEnabled = m.quietEnabled;
+        s.quietFrom = m.quietFrom;
+        s.quietUntil = m.quietUntil;
+        s.mute = m.mute;
+        return true;
+    }
+
     static void Yield(string reason, string when)
     {
         if (s.active == null || s.blocked) return;
@@ -28,7 +55,7 @@ static partial class Hub
         if (s.mode == "queue") i.status = "queued";
 
         // Several completions during the same sentence need just one chime.
-        i.notify = s.alert != "none" && !(s.alert == "chime" &&
+        i.notify = !AlertsMuted() && s.alert != "none" && !(s.alert == "chime" &&
             (s.kind == "alert" || s.items.Any(x => x.notify)));
         if (s.kind != "read" || s.pendingId != null) return;
         if (i.notify && s.yieldReason != "interrupt") Yield("alert","sentence");
@@ -106,6 +133,8 @@ static partial class Hub
 
     static void Pump()
     {
+        // Do not replay a backlog of alerts when quiet hours end.
+        if (AlertsMuted()) foreach (var item in s.items) item.notify=false;
         if (s.paused || s.blocked || s.active != null) return;
         Item next = s.items.FirstOrDefault(x => x.id == s.pendingId && Online(x));
         s.pendingId = null;

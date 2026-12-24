@@ -79,6 +79,17 @@
   selMode.id = 'ttsp-mode'; selAlert.id = 'ttsp-alert';
   var numWords = $('input'); numWords.type = 'number'; numWords.min = '10'; numWords.max = '100'; numWords.step = '1'; numWords.id = 'ttsp-words';
   var chkResume = $('input'); chkResume.type = 'checkbox'; chkResume.id = 'ttsp-resume';
+  var mute = $('input'); mute.type = 'checkbox'; mute.id = 'ttsp-mute';
+  var quiet = $('input'); quiet.type = 'checkbox'; quiet.id = 'ttsp-quiet';
+  var from = $('input'); from.type = 'time'; from.id = 'ttsp-from'; from.value = '22:00';
+  var until = $('input'); until.type = 'time'; until.id = 'ttsp-until'; until.value = '07:00';
+  function timeString(minutes) {
+    return [Math.floor(minutes / 60),minutes % 60].map(n=>String(n).padStart(2,'0')).join(':');
+  }
+  function minutes(input) {
+    var parts = input.value.split(':').map(Number);
+    return parts[0] * 60 + parts[1];
+  }
   var mkRow = function (lab, ctrl) {
     var l = $('label', null, 'ttsp-row');
     var s = $('span', lab); s.setAttribute('for', ctrl.id); l.append(s, ctrl); return l;
@@ -86,11 +97,29 @@
   det.append(mkRow('Mode', selMode), mkRow('Alert', selAlert), mkRow('Words (10-100)', numWords), mkRow('Return after an interruption', chkResume),
     $('p', 'Queue and switch modes read new replies automatically. A waiting reply takes priority over another loop. In keep-reading mode, Auto-read controls idle starts.'),
     $('p', 'Summary shares up to 4,000 characters with an already loaded LM Studio model on this PC (port 1234). If unavailable, the reader uses the preview.'));
+  det.append(mkRow('Mute notifications', mute), mkRow('Use quiet hours', quiet),
+    mkRow('From', from), mkRow('Until', until),
+    $('p','Quiet hours use local time. Muting only affects alerts. Replies still appear and your playback policy still applies.'));
   var bSave = mk('Save settings', function () {
+    until.setCustomValidity(quiet.checked && (!from.value || !until.value || from.value === until.value)
+      ? 'Choose different start and end times for quiet hours.' : '');
+    if (!until.reportValidity()) return;
     dirty = false;
-    send({ op: 'settings', mode: selMode.value, alert: selAlert.value, words: Math.min(100, Math.max(10, parseInt(numWords.value, 10) || 20)), resume: chkResume.checked });
+    send({ op: 'settings', mode: selMode.value, alert: selAlert.value,
+      words: Math.min(100, Math.max(10, parseInt(numWords.value, 10) || 20)), resume: chkResume.checked,
+      mute: mute.checked, quietEnabled: quiet.checked, quietFrom: from.value ? minutes(from) : 1320,
+      quietUntil: until.value ? minutes(until) : 420 });
   });
   det.append(bSave);
+  var diagnostics = $('details');
+  var clear = mk('Clear events', function () {
+    send({op:'clearEvents'});
+    clear.textContent = 'Cleared';
+  });
+  diagnostics.append($('summary','Playback diagnostics'),
+    $('p','The last 100 events from this browser profile stay in memory. The export uses temporary labels for profiles, tabs and readings and excludes chat names, text and URLs.'),
+    mk('Download events', function () { send({op:'events'}); }), clear);
+  det.append(diagnostics);
 
   var activeLine = $('div'); sec.append(activeLine);
   var listTitle = $('h3', 'Reading list'); sec.append(listTitle);
@@ -101,6 +130,14 @@
   };
 
   function render(msg) {
+    if (msg?.op === 'events') {
+      var a = $('a');
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(msg.rows,null,2)],{type:'application/json'}));
+      a.download = 'tts-playback-events.json';
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); },1000);
+      return;
+    }
     if (!msg || msg.op !== 'state') return;
     var online = msg.health === 'online';
     conn.textContent = online ? 'Connected across profiles' : msg.health;
@@ -109,11 +146,15 @@
     ind.checked = !!msg.independent;
     warn.textContent = ind.checked ? 'Independent profiles may speak at the same time. Shared notifications and controls are off.' : '';
     var s = msg.state || {};
+    if (s.mute) conn.textContent += ' · alerts muted';
+    else if (s.quietEnabled) conn.textContent += ' · quiet hours ' + timeString(s.quietFrom) + '–' + timeString(s.quietUntil);
     if (!dirty && online) {
       setIfBlur(selMode, s.mode); setIfBlur(selAlert, s.alert);
       setIfBlur(numWords, s.words); setIfBlur(chkResume, s.resume, 'checked');
+      setIfBlur(mute, !!s.mute, 'checked'); setIfBlur(quiet, !!s.quietEnabled, 'checked');
+      setIfBlur(from, timeString(s.quietFrom ?? 1320)); setIfBlur(until, timeString(s.quietUntil ?? 420));
     }
-    [selMode,selAlert,numWords,chkResume,bSave].forEach(function (c) { c.disabled = !online; });
+    [selMode,selAlert,numWords,chkResume,mute,quiet,from,until,bSave].forEach(function (c) { c.disabled = !online; });
     var blocked = !online || s.blocked;
     bPause.disabled = blocked || s.paused;
     bResume.disabled = blocked || !s.paused;

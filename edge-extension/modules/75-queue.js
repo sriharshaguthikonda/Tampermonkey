@@ -124,6 +124,7 @@
                 });
                 return;
             }
+            this.channel?.audio('start','browser');
             this.ttsActive = true;
             this.isPaused = false;
             this.pausedForHiddenTab = false;
@@ -176,6 +177,7 @@
                 });
                 return;
             }
+            this.channel?.audio('end','browser');
             this.ttsActive = false;
             this.currentUtteranceStartOffset = 0;
             this.queuedParagraphs.delete(index);
