@@ -352,10 +352,28 @@
                 || voices[0];
         },
 
+        isFastVoiceEligible(voice) {
+            const uri = this.CONFIG.VOICE_URI;
+            return typeof uri === 'string' && uri.length > 0 && voice?.voiceURI === uri &&
+                voice.localService === true && !this.fastVoiceFailures?.has(uri) &&
+                (voice.name === 'Microsoft David - English (United States)' ||
+                 voice.name === 'Microsoft James - English (Australia)');
+        },
+
+        noteFastVoiceFailure(utterance, error) {
+            if (!error?.error || ['canceled', 'interrupted', 'aborted'].includes(error.error)) return;
+            const cap = Math.max(0.5, Number(this.CONFIG.UNSTABLE_VOICE_RATE_CAP) || 1.6);
+            if (!(utterance?.rate > cap) || !this.isFastVoiceEligible(utterance.voice)) return;
+            this.fastVoiceFailures ??= new Set();
+            this.fastVoiceFailures.add(utterance.voice.voiceURI);
+        },
+
         getSafeSpeechRate(preferredVoice = null) {
             const configuredRate = Number(this.CONFIG.SPEECH_RATE);
             if (!Number.isFinite(configuredRate)) return 1;
-            const cap = Math.max(0.5, Number(this.CONFIG.UNSTABLE_VOICE_RATE_CAP) || 1.6);
+            // Only these explicitly selected Windows voices were measured above 2x.
+            const cap = this.isFastVoiceEligible(preferredVoice)
+                ? 3 : Math.max(0.5, Number(this.CONFIG.UNSTABLE_VOICE_RATE_CAP) || 1.6);
             if (configuredRate <= cap) return configuredRate;
             if (!this.isLikelyUnstableVoice(preferredVoice)) return configuredRate;
             this.logPlaybackGuardEvent('rate-capped', {

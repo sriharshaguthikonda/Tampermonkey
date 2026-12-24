@@ -1103,6 +1103,7 @@
                         this.logPlaybackGuardEvent('stale-utterance-ignored', { phase: 'triggerTTS.onerror' });
                         return;
                     }
+                    this.noteFastVoiceFailure(utterance, e);
                     this.logSpeechSynthesisError('triggerTTS', e, {
                         text,
                         rate: utterance.rate,

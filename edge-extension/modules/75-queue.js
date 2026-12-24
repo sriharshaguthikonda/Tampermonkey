@@ -248,6 +248,7 @@
                 });
                 return;
             }
+            this.noteFastVoiceFailure(utterance, error);
             this.logSpeechSynthesisError('queuedParagraph', error, {
                 index,
                 text: utterance && typeof utterance.text === 'string' ? utterance.text : null,
