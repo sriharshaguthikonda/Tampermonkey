@@ -188,6 +188,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function getStoredProfileSettings(callback) {
         chrome.storage.sync.get(null, (items) => {
+            if (chrome.runtime.lastError) return showStatus('Load failed');
             const settingsByProfile = (items[SETTINGS_STORAGE_KEY] && typeof items[SETTINGS_STORAGE_KEY] === 'object')
                 ? items[SETTINGS_STORAGE_KEY]
                 : {};
@@ -402,22 +403,30 @@ document.addEventListener('DOMContentLoaded', () => {
         autoCloseWarningsToggle.checked = Boolean(settings.autoCloseLimitWarning);
     }
 
+    const pendingSettings = new Map();
+    let saving = false;
     function persistSetting(key, value) {
+        const profile = activeProfile;
+        pendingSettings.set(profile, { ...pendingSettings.get(profile), [key]: value });
+        if (!saving) writeNextSettings();
+    }
+
+    function writeNextSettings() {
+        const [profile, changes] = pendingSettings.entries().next().value;
+        pendingSettings.delete(profile);
+        saving = true;
+        const done = failed => {
+            if (failed) showStatus('Save failed');
+            else if (profile === activeProfile) sendMessage('applySettings', { settings: changes, silent: true });
+            saving = false;
+            if (pendingSettings.size) writeNextSettings();
+        };
         chrome.storage.sync.get({ [SETTINGS_STORAGE_KEY]: {} }, (items) => {
-            const settingsByProfile = (items[SETTINGS_STORAGE_KEY] && typeof items[SETTINGS_STORAGE_KEY] === 'object')
-                ? { ...items[SETTINGS_STORAGE_KEY] }
-                : {};
-
-            const profileSettings = {
-                ...getProfileDefaults(activeProfile),
-                ...(settingsByProfile[activeProfile] || {})
-            };
-            profileSettings[key] = value;
-            settingsByProfile[activeProfile] = profileSettings;
-            chrome.storage.sync.set({ [SETTINGS_STORAGE_KEY]: settingsByProfile });
+            if (chrome.runtime.lastError) return done(true);
+            const profiles = { ...items[SETTINGS_STORAGE_KEY] };
+            profiles[profile] = { ...getProfileDefaults(profile), ...profiles[profile], ...changes };
+            chrome.storage.sync.set({ [SETTINGS_STORAGE_KEY]: profiles }, () => done(!!chrome.runtime.lastError));
         });
-
-        sendMessage('applySettings', { settings: { [key]: value }, silent: true });
     }
 
     function readDiagnosticsBuffer(callback) {

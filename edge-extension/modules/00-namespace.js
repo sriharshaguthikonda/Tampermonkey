@@ -137,18 +137,21 @@
 
     function persistProfileSetting(profile, key, value) {
         if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.sync) return;
+        const nextProfile = profile || getCurrentProfile();
         chrome.storage.sync.get({ [SETTINGS_STORAGE_KEY]: {} }, (items) => {
+            if (chrome.runtime?.lastError) return;
             const settingsByProfile = (items[SETTINGS_STORAGE_KEY] && typeof items[SETTINGS_STORAGE_KEY] === 'object')
                 ? { ...items[SETTINGS_STORAGE_KEY] }
                 : {};
-            const nextProfile = profile || getCurrentProfile();
             const nextSettings = {
                 ...getProfileDefaults(nextProfile),
                 ...(settingsByProfile[nextProfile] || {})
             };
             nextSettings[key] = value;
             settingsByProfile[nextProfile] = nextSettings;
-            chrome.storage.sync.set({ [SETTINGS_STORAGE_KEY]: settingsByProfile });
+            chrome.storage.sync.set({ [SETTINGS_STORAGE_KEY]: settingsByProfile }, () => {
+                if (chrome.runtime?.lastError) console.warn('TTS profile setting could not be saved.');
+            });
         });
     }
 

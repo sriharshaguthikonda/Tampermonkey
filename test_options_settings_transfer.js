@@ -158,7 +158,41 @@ async function testMalformedImportLeavesStorageUntouched() {
     runtime.dom.window.close();
 }
 
+function testSaveTargetsOriginalProfileAndReportsFailure() {
+    const runtime = makeRuntime({settingsByProfile:{chatgpt:{speechRate:1,extra:'keep'},local:{speechRate:2}}});
+    const {window,syncStore} = runtime;
+    const sync = window.chrome.storage.sync;
+    const field = name => window.document.getElementById(name);
+    let pending;
+    const get = sync.get;
+    sync.get = (query,done) => {
+        if (query) pending=()=>get(query,done);
+        else get(query,done);
+    };
+    field('speechRate').value='3';
+    field('speechRate').dispatchEvent(new window.Event('input'));
+    field('settingsProfile').value='local';
+    field('settingsProfile').dispatchEvent(new window.Event('change'));
+    field('speechRate').value='2.5';
+    field('saveBtn').click();
+    pending();
+    pending();
+    assert.strictEqual(syncStore.settingsByProfile.chatgpt.speechRate,3);
+    assert.strictEqual(syncStore.settingsByProfile.chatgpt.extra,'keep');
+    assert.strictEqual(syncStore.settingsByProfile.local.speechRate,2.5);
+    sync.get = get;
+    sync.set = (_,done) => {
+        window.chrome.runtime={lastError:{message:'synthetic write failure'}};
+        done();
+        window.chrome.runtime={};
+    };
+    field('saveBtn').click();
+    assert.match(field('saveBtn').textContent,/fail|error|retry/i);
+    runtime.dom.window.close();
+}
+
 (async () => {
+    testSaveTargetsOriginalProfileAndReportsFailure();
     await testExportPayloadShape();
     await testImportFiltersAndMerges();
     await testMalformedImportLeavesStorageUntouched();

@@ -617,8 +617,14 @@ document.addEventListener('DOMContentLoaded', () => {
         }, 1200);
     }
 
+    let loadSeq = 0;
+    const pendingWrites = [];
     function loadProfile(profile) {
+        const token = ++loadSeq;
         chrome.storage.sync.get(null, (items) => {
+            const failed = chrome.runtime?.lastError;
+            if (token !== loadSeq || profile !== currentProfile) return;
+            if (failed) return flashSaved('Load failed');
             const settingsByProfile = (items[SETTINGS_STORAGE_KEY] && typeof items[SETTINGS_STORAGE_KEY] === 'object')
                 ? items[SETTINGS_STORAGE_KEY]
                 : {};
@@ -628,20 +634,32 @@ document.addEventListener('DOMContentLoaded', () => {
                 ...(profile === PROFILE_CHATGPT ? legacy : {}),
                 ...(settingsByProfile[profile] || {})
             };
-            applySettingsToUI(profileSettings);
+            const pending = pendingWrites.slice().reverse().find(edit => edit.profile === profile);
+            applySettingsToUI(pending ? pending.settings : profileSettings);
         });
     }
 
+    // Snapshot the form before a profile switch. Serialize read/modify/write
+    // so two quick saves cannot each replace the other's profile map.
     function saveSettings() {
-        const nextSettings = collectSettings();
+        ++loadSeq;
+        pendingWrites.push({profile: currentProfile, settings: collectSettings()});
+        if (pendingWrites.length === 1) writeNextProfile();
+    }
+
+    function writeNextProfile() {
+        const {profile, settings} = pendingWrites[0];
+        const done = failed => {
+            pendingWrites.shift();
+            if (failed) flashSaved('Save failed');
+            else if (profile === currentProfile && !pendingWrites.length) flashSaved();
+            if (pendingWrites.length) writeNextProfile();
+        };
         chrome.storage.sync.get({ [SETTINGS_STORAGE_KEY]: {} }, (items) => {
-            const settingsByProfile = (items[SETTINGS_STORAGE_KEY] && typeof items[SETTINGS_STORAGE_KEY] === 'object')
-                ? { ...items[SETTINGS_STORAGE_KEY] }
-                : {};
-            settingsByProfile[currentProfile] = nextSettings;
-            chrome.storage.sync.set({ [SETTINGS_STORAGE_KEY]: settingsByProfile }, () => {
-                flashSaved();
-            });
+            if (chrome.runtime?.lastError) return done(true);
+            const profiles = { ...items[SETTINGS_STORAGE_KEY] };
+            profiles[profile] = { ...profiles[profile], ...settings };
+            chrome.storage.sync.set({ [SETTINGS_STORAGE_KEY]: profiles }, () => done(!!chrome.runtime?.lastError));
         });
     }
 
@@ -653,6 +671,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function scheduleSave() {
+        ++loadSeq;
         if (saveTimer) clearTimeout(saveTimer);
         saveTimer = setTimeout(() => {
             saveTimer = null;
@@ -726,6 +745,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function exportSettingsJson() {
         chrome.storage.sync.get({ [SETTINGS_STORAGE_KEY]: {} }, (items) => {
+            if (chrome.runtime?.lastError) return flashSaved('Export failed');
             const settingsByProfile = sanitizeJsonValue(items[SETTINGS_STORAGE_KEY]);
             const exported = {
                 format: 'tts-settings',
@@ -778,6 +798,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 throw new Error('Invalid settings file');
             }
             chrome.storage.sync.get({ [SETTINGS_STORAGE_KEY]: {} }, (items) => {
+                if (chrome.runtime?.lastError) return flashSaved('Import failed');
                 const existing = isPlainObject(items[SETTINGS_STORAGE_KEY])
                     ? items[SETTINGS_STORAGE_KEY]
                     : {};
@@ -800,6 +821,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 });
                 chrome.storage.sync.set({ [SETTINGS_STORAGE_KEY]: next }, () => {
+                    if (chrome.runtime?.lastError) return flashSaved('Import failed');
                     loadProfile(currentProfile);
                     flashSaved('Imported');
                 });
@@ -908,8 +930,11 @@ document.addEventListener('DOMContentLoaded', () => {
         elements.importSettingsFile.value = '';
     });
 
+    let initialized = false;
     function initializeProfileAndLoad() {
         chrome.storage.local.get({ [OPTIONS_PROFILE_HINT_KEY]: PROFILE_CHATGPT }, (items) => {
+            initialized = true;
+            if (loadSeq) return;
             currentProfile = normalizeProfile(items[OPTIONS_PROFILE_HINT_KEY]);
             elements.settingsProfile.value = currentProfile;
             loadProfile(currentProfile);
@@ -940,7 +965,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (window.speechSynthesis) {
         window.speechSynthesis.onvoiceschanged = () => {
             hydrateVoices();
-            loadProfile(currentProfile);
+            if (initialized && !saveTimer && !pendingWrites.length) loadProfile(currentProfile);
         };
     }
     initializeProfileAndLoad();
