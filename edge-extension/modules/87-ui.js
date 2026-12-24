@@ -39,7 +39,7 @@
             const show = expanded => {
                 controls.hidden = !expanded;
                 handle.setAttribute('aria-expanded', String(expanded));
-                handle.textContent = expanded ? 'â–¾' : 'â–¸';
+                handle.textContent = expanded ? '▾' : '▸';
                 panel.style.width = expanded ? width : '114px';
                 panel.scrollTop = 0;
                 // Measure only the current layout. Never save a temporary clamp.
@@ -196,7 +196,7 @@
             uiPanel.style.cssText = `position: fixed; top: 80px; left: 10%; width: 180px; padding: 8px; background: var(--tts-ui-panel-bg); color: var(--tts-ui-panel-text); border: 1px solid var(--tts-ui-panel-border); font-family: Arial, sans-serif; font-size: 13px; border-radius: 6px; cursor: move; z-index: 2147483647; user-select: none; -webkit-user-select: none;`;
             uiPanel.innerHTML = `
                 <div style="font-weight:bold;display:flex;align-items:center;justify-content:space-between;gap:6px">
-                    TTS Reader<button id="tts-overlay-handle" type="button" aria-controls="tts-overlay-controls" aria-label="Toggle reader controls">â–¾</button>
+                    TTS Reader<button id="tts-overlay-handle" type="button" aria-controls="tts-overlay-controls" aria-label="Toggle reader controls">▾</button>
                 </div>
                 <div id="tts-overlay-controls">
                 <div role="group" aria-label="Overlay mode" style="display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:6px 0">

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         *** ChatGPT Universal TTS Reader with Precision Navigation & Highlighting (Ignore Content Root)
 // @namespace    http://tampermonkey.net/
-// @version      3.22
+// @version      3.23
 // @description  TTS reader skips designated UI elements under #content-root
 // @author       Your Name (updated by AI)
 // @run-at       document-start
@@ -5476,7 +5476,7 @@
             const show = expanded => {
                 controls.hidden = !expanded;
                 handle.setAttribute('aria-expanded', String(expanded));
-                handle.textContent = expanded ? 'â–¾' : 'â–¸';
+                handle.textContent = expanded ? '▾' : '▸';
                 panel.style.width = expanded ? width : '114px';
                 panel.scrollTop = 0;
                 // Measure only the current layout. Never save a temporary clamp.
@@ -5615,7 +5615,7 @@
             uiPanel.style.cssText = `position: fixed; top: 80px; left: 10%; width: 280px; max-width: calc(100vw - 24px); padding: 8px; background: rgba(0,0,0,0.7); color: #fff; font-family: Arial, sans-serif; font-size: 13px; border-radius: 6px; cursor: move; z-index: 2147483647; user-select: none; -webkit-user-select: none;`;
             uiPanel.innerHTML = `
                 <div style="font-weight:bold;display:flex;align-items:center;justify-content:space-between;gap:6px">
-                    TTS Reader<button id="tts-overlay-handle" type="button" aria-controls="tts-overlay-controls" aria-label="Toggle reader controls">â–¾</button>
+                    TTS Reader<button id="tts-overlay-handle" type="button" aria-controls="tts-overlay-controls" aria-label="Toggle reader controls">▾</button>
                 </div>
                 <div id="tts-overlay-controls">
                 <div role="group" aria-label="Overlay mode" style="display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:6px 0">
