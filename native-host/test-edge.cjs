@@ -128,7 +128,7 @@ async function fixture(owner, label) {
                 c.send({op:'ready',id:arg,title:document.title,auto:false});
             }
             if (r.serverAudioContext) r.testContext=r.serverAudioContext;
-            return {health:c.health,profile:c.profile,kind:c.grant?.kind,when:c.when,graph:r.testContext?.state,
+            return {health:c.health,profile:c.profile,kind:c.grant?.kind,busy:c.busy,when:c.when,graph:r.testContext?.state,
                 speaking:r.speechSynthesis.speaking,log:r.testAudio,paragraphs:r.paragraphsList.length};
         }});
         if(result.error) throw new Error(result.error.message);
@@ -415,6 +415,7 @@ async function main() {
     assert.equal(start.log.length,1);
     console.log('PASS reconnect after losing the first grant before delivery');
     assert.equal(start.log[0],'First complete sentence.');
+    await y.until(s=>s.busy && !s.kind);
     await y.run('notify','sampleReply1');
     await x.until(s=>s.when==='sentence');
     assert.equal((await y.run()).speaking,false);

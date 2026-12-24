@@ -18,7 +18,9 @@ function status() {
     for (const panel of panels) post(panel, info);
     // Content scripts only need their own opaque references, never titles from other chats.
     const own = state?.items.filter(i=>i.profile===profile).map(({id,profile,online})=>({id,profile,online}));
-    for (const {port} of pages.values()) post(port, {...info,state:state && {paused:state.paused,items:own}});
+    for (const {port} of pages.values()) post(port, {...info,state:state && {
+        paused:state.paused,active:!!state.active,blocked:!!state.blocked,items:own
+    }});
 }
 function send(message) {
     if (!native || !epoch) return;
