@@ -183,8 +183,8 @@ chrome.runtime.onConnect.addListener(port => {
                 page.grant = null;
             }
             // Forward only protocol fields. Panel commands are extension-page only.
-            const {op,id,title,auto,token,natural,paragraph,offset,loop,unstarted}=m;
-            send({op,id,title,auto,token,natural,paragraph,offset,loop,unstarted,tab,doc:page.doc});
+            const {op,id,title,auto,token,natural,paragraph,offset,loop,unstarted,partial,follow}=m;
+            send({op,id,title,auto,token,natural,paragraph,offset,loop,unstarted,partial,follow,tab,doc:page.doc});
         }
     });
     initialized.then(() => {

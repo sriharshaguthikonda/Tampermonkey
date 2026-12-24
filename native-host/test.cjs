@@ -221,6 +221,30 @@ async function notificationPolicy(a,b) {
     await a.next('state',m=>unread(m) && !m.state.active && !m.state.mute && m.state.alert==='none');
 }
 
+async function streamTurn(a,b) {
+    a.send({op:'settings',mode:'queue',alert:'none',words:20,resume:true});
+    a.send({op:'manual',id:'oldLoop01'});
+    const first=await a.next('grant');
+    b.send({op:'ready',id:'otherTurn',auto:true,partial:true,follow:true});
+    await a.none('yield');
+    await b.none('grant');
+    a.send({op:'ready',id:'newTurn01',auto:true,partial:true,follow:true});
+    assert.equal((await a.next('yield')).when,'sentence');
+    a.send({op:'stopped',token:'oldtoken',natural:true});
+    await a.none('grant');
+    a.send({op:'stopped',token:first.token,natural:false});
+    const next=await a.next('grant');
+    assert.equal(next.item.id,'newTurn01');
+    b.send({op:'ready',id:'otherTurn',auto:true});
+    assert.equal((await a.next('yield')).when,'loop');
+    a.send({op:'stopped',token:next.token,natural:true});
+    const other=await b.next('grant');
+    assert.equal(other.item.id,'otherTurn');
+    b.send({op:'stopped',token:other.token,natural:true});
+    await b.next('state',m=>m.seq>other.seq && !m.state.active);
+    await a.none('grant');
+}
+
 async function main() {
     const compiler=path.join(process.env.WINDIR,'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
     // Compile the clock checks into the isolated test executable, with no production clock override.
@@ -261,6 +285,7 @@ async function main() {
     await interruptTest(a,b);
     await pauseDuringAlert(a,b);
     await notificationPolicy(a,b);
+    await streamTurn(a,b);
     a.send({op:'manual',id:'disconnectA',title:'Transient title'});
     const g=await a.next('grant');
     a.proc.stdin.end();

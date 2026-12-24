@@ -32,7 +32,7 @@ public class Message {
     public bool quietEnabled, mute;
     public string op, id, token, profile, doc, title, mode, alert, connection, request;
     public int v, tab, words, paragraph, offset;
-    public bool auto, natural, loop, resume, unstarted;
+    public bool auto, natural, loop, resume, unstarted, partial, follow;
 }
 
 static partial class Hub {
@@ -184,6 +184,13 @@ static partial class Hub {
                         send(json.Serialize(new {v=1,epoch,seq=++seq,op="alreadySeen",m.tab,m.doc,m.id}));
                         return;
                     }
+                    bool follow = m.op=="ready" && m.auto && m.follow && !s.paused && !s.blocked &&
+                        s.kind=="read" && s.active!=null && s.active.profile==p && s.active.tab==m.tab &&
+                        s.active.doc==m.doc && s.pendingId==null && !s.items.Any(i=>i.status=="parked");
+                    // Only start a growing answer when it can play here immediately.
+                    // Other profiles get a single ready event once the reply is complete.
+                    if (m.partial && (!m.auto || m.op!="ready" || s.blocked || s.paused ||
+                        s.pendingId!=null || (s.active!=null && !follow))) return;
                     if (s.items.Count>=100) {
                         var old=s.items.FirstOrDefault(i=>i!=s.active && i.id!=s.pendingId && !i.again && i.status=="unread");
                         if (old==null) old=s.items.FirstOrDefault(i=>i!=s.active && i.id!=s.pendingId && i.status!="parked");
@@ -194,7 +201,10 @@ static partial class Hub {
                         manual=m.op=="manual",status="unread"};
                     s.items.Add(item); s.seen.Add(m.id);
                     if (s.seen.Count>512) s.seen.RemoveAt(0);
-                    if (m.op=="manual") Manual(item); else Ready(item);
+                    if (follow) {
+                        s.pendingId=item.id;
+                        Yield("follow","sentence");
+                    } else if (m.op=="manual") Manual(item); else Ready(item);
                     break;
                 case "heartbeat":
                     if (!known || s.active==null || m.token!=s.token || s.active.profile!=p ||

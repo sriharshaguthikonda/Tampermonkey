@@ -100,7 +100,7 @@ static partial class Hub
             old.status = "parked";
             return;
         }
-        if (natural || reason == "skip") {
+        if (natural || reason == "skip" || reason == "follow") {
             s.items.Remove(old);
             return;
         }

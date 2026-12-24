@@ -25,7 +25,7 @@
                 onExchangeChange: ({ exchanges: touchedExchanges }) => {
                     if (this.coordinated?.()) return this.channel.changed();
                     if (!this.CONFIG.AUTO_READ_NEW_MESSAGES) return;
-                    if (this.continuousReadingActive || this.ttsActive || this.isNavigating || this.navKeyHeld) return;
+                    if (this.isNavigating || this.navKeyHeld) return;
 
                     const now = Date.now();
                     let shouldTrigger = false;
@@ -47,7 +47,7 @@
 
         scheduleAutoRead() {
             if (!this.CONFIG.AUTO_READ_NEW_MESSAGES) return;
-            clearTimeout(this.autoReadDebounceId);
+            if (this.autoReadDebounceId) return;
             this.autoReadDebounceId = setTimeout(() => {
                 this.autoReadDebounceId = null;
                 this.startAutoReadFromLatestAssistant();
@@ -338,23 +338,39 @@
         },
 
         startAutoReadFromLatestAssistant() {
-            if (this.coordinated?.()) return;
-            if (!this.CONFIG.AUTO_READ_NEW_MESSAGES) return;
-            if (this.continuousReadingActive || this.ttsActive || this.isNavigating || this.navKeyHeld) return;
+            if (this.coordinated?.() || !this.CONFIG.AUTO_READ_NEW_MESSAGES || this.isNavigating || this.navKeyHeld) return;
+            const busy = this.continuousReadingActive || this.ttsActive;
+            if (busy && !(this.CONFIG.LOOP_ON_END || this.isCurrentAutoReadLoopActive())) return;
 
-            this.refreshParagraphsIfNeeded(true);
             const messageElement = this.getLatestAssistantMessageElement();
             if (!this.isAutoReadEligibleMessage(messageElement)) return;
             if (this.lastAutoReadMessageElement === messageElement) return;
-            const now = Date.now();
-            if (this.lastAutoReadTriggeredAt && now - this.lastAutoReadTriggeredAt < this.CONFIG.AUTO_READ_COOLDOWN_MS) return;
-            const lastMutationAt = this.autoReadMessageActivity.get(messageElement);
-            if (lastMutationAt && now - lastMutationAt < this.CONFIG.AUTO_READ_STABLE_MS) {
+            const streaming = this.isReplyStreaming?.();
+            if (this.lastAutoReadMessageElement && this.streamKey) {
+                const key = this.streamKey(messageElement);
+                if (key && key === this.lastAutoReadKey) return;
+            }
+            if (busy) {
+                if (!streaming || this.streamStart(messageElement)) this.nextAutoRead = messageElement;
+                return;
+            }
+            if (streaming && !this.streamStart(messageElement)) {
                 this.scheduleAutoRead();
                 return;
             }
+            const now = Date.now();
+            if (!streaming && this.lastAutoReadTriggeredAt && now - this.lastAutoReadTriggeredAt < this.CONFIG.AUTO_READ_COOLDOWN_MS) {
+                this.scheduleAutoRead();
+                return;
+            }
+            const lastMutationAt = this.autoReadMessageActivity.get(messageElement);
+            if (!streaming && lastMutationAt && now - lastMutationAt < this.CONFIG.AUTO_READ_STABLE_MS) {
+                this.scheduleAutoRead();
+                return;
+            }
+            if (!streaming) this.refreshParagraphsIfNeeded(true);
             const messageParagraphs = this.getAssistantParagraphs(messageElement);
-            if (messageParagraphs.length < this.CONFIG.AUTO_READ_MIN_PARAGRAPHS) {
+            if (!streaming && messageParagraphs.length < this.CONFIG.AUTO_READ_MIN_PARAGRAPHS) {
                 this.scheduleAutoRead();
                 return;
             }
@@ -366,9 +382,11 @@
             }
 
             this.lastAutoReadMessageElement = messageElement;
+            this.lastAutoReadKey = this.streamKey?.(messageElement);
             this.lastAutoReadTriggeredAt = now;
             this.setActiveAutoReadScope(messageElement, start.paragraphIndex, start.startCharIndex);
             this.continuousReadingActive = true;
+            if (streaming) return this.beginReplyStream(messageElement, start);
             this.readFromParagraph(start.paragraphIndex, { startCharIndex: start.startCharIndex });
         },
 
@@ -530,6 +548,8 @@
                 clearTimeout(this.autoReadDebounceId);
                 this.autoReadDebounceId = null;
                 this.lastAutoReadMessageElement = null;
+                this.nextAutoRead = null;
+                if (this.replyStream) this.stopTTS(false);
                 this.lastAutoReadTriggeredAt = 0;
                 this.clearActiveAutoReadScope();
             }
@@ -1953,7 +1973,15 @@
 
             const startCharIndex = Number(options && options.startCharIndex);
             const safeStartChar = Number.isFinite(startCharIndex) ? Math.max(0, Math.floor(startCharIndex)) : 0;
-            const sentences = this.buildServerSentencePlan(para.text, safeStartChar, { paragraphIndex: index });
+            // Each streamed piece begins at sentence zero in the same paragraph.
+            // Give it a fresh audio cache identity, including the first full replay.
+            if (this.replyStream || this.lastServerSlice) {
+                this.advancePlaybackSession('server-stream-boundary');
+                this.clearServerSentenceCache();
+            }
+            this.lastServerSlice = !!this.replyStream;
+            const text = this.replyStream?.index === index ? para.text.slice(0, this.replyStream.piece.end) : para.text;
+            const sentences = this.buildServerSentencePlan(text, safeStartChar, { paragraphIndex: index });
             if (sentences.length === 0) {
                 const nextIndex = index + 1;
                 if (nextIndex < this.paragraphsList.length) {
@@ -2015,7 +2043,7 @@
                 });
 
             // Prefetch next paragraph's sentences in background while current plays
-            this._prefetchNextParagraphSentences(index, state.playbackSessionId);
+            if (!this.replyStream) this._prefetchNextParagraphSentences(index, state.playbackSessionId);
         },
 
         onServerParagraphComplete(state) {
@@ -2026,6 +2054,7 @@
             this.deferProcessedParagraphRevert();
             this.updateProgressPanel();
 
+            if (this.finishReplySlice?.()) return;
             const refreshedIndex = this.refreshParagraphIndex(state.paragraphIndex);
             if (this.coordinatedEnd?.(refreshedIndex)) return;
             if (this.coordinated?.() && this.channel.boundary(refreshedIndex+1,0)) return;

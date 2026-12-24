@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ChatGPT TTS Reader",
-  "version": "1.35",
+  "version": "1.36",
   "description": "An intelligent, content-aware TTS reader with highlighting and navigation for ChatGPT",
   "permissions": [
     "activeTab",
@@ -82,6 +82,7 @@
         "modules/55-selection.js",
         "modules/60-highlight.js",
         "modules/65-prewrap.js",
+        "modules/69-stream.js",
         "modules/70-auto-read.js",
         "modules/75-queue.js",
         "modules/80-flow.js",

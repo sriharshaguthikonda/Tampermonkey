@@ -161,7 +161,9 @@ async function overlayModes(a) {
     await page.evaluate(()=>document.documentElement.classList.remove('tts-overlay-hidden'));
     await handle.waitFor();
     await details.waitFor({state:'hidden'});
+    assert.equal(await handle.textContent(),'▸');
     await handle.press('Enter');
+    assert.equal(await handle.textContent(),'▾');
     await mode('Keep open').click();
     await page.mouse.move(1,1);
     await delay(4250);
@@ -178,6 +180,95 @@ async function overlayModes(a) {
     assert(rect.x>=0 && rect.x+rect.width<=320 && rect.y+rect.height<=540);
     await page.close();
     console.log('PASS overlay modes, reload, keyboard, four-second timeout, narrow viewport and scoped reset');
+}
+
+// Real content scripts and host with deterministic streaming markup and speech callbacks.
+async function streamedReply(a,server=false) {
+    const page=await a.context.newPage();
+    const url='https://chatgpt.com/c/tts-stream-fixture'+(server?'-server':'');
+    const html=fs.readFileSync(path.join(__dirname,'../fixtures/chatgpt.com/2026-09-21-composing/conversation.html'),'utf8');
+    await page.route('**/*',route=>route.request().url()===url ?
+        route.fulfill({contentType:'text/html',body:'<!doctype html><title>Stream fixture</title><main>'+html+'</main>'}) : route.abort());
+    await page.goto(url);
+    const read=(action='view')=>a.worker.evaluate(async ({url,action})=>{
+        const [tab]=await chrome.tabs.query({url});
+        const [result]=await chrome.scripting.executeScript({target:{tabId:tab.id},args:[action],func:action=>{
+            const r=window.__TTSNS?.TTSReader;
+            if (r?.channel?.health!=='online') return null;
+            if (action==='setup' || action==='server') {
+                r.CONFIG.AUTO_READ_NEW_MESSAGES=true;
+                r.CONFIG.AUTO_READ_START_SKIP_AMOUNT=0;
+                r.CONFIG.LOOP_ON_END=r.CONFIG.AUTO_READ_LOOP_CURRENT_MESSAGE=false;
+                r.isServerVoiceSelected=()=>action==='server';
+                if (action==='server') {
+                    r.getSelectedServerVoiceId=()=>'fixture';
+                    r.sendRuntimeMessageAsync=async message=>{
+                        if (message.action!=='synthesizeServerTts') return {ok:true};
+                        r.testAudio.push(message.text);
+                        return {ok:true,pcmBase64:btoa('\0'.repeat(3200)),sampleRate:16000};
+                    };
+                }
+                r.testAudio=[];
+                r.speechSynthesis={speaking:false,pending:false,getVoices:()=>[],
+                    speak(u) {
+                        if (this.speaking || action==='server') throw Error('overlap');
+                        this.current=u; this.speaking=true;
+                        r.testAudio.push(u.text); u.onstart?.();
+                    },cancel(){this.speaking=false;this.current=null;}};
+            }
+            if (action==='end') {
+                const synth=r.speechSynthesis, u=synth.current;
+                synth.current=null; synth.speaking=false;
+                u?.onend?.();
+            }
+            return {log:r.testAudio,active:!!r.channel.grant};
+        }});
+        if (result.error) throw Error(result.error.message);
+        return result.result;
+    },{url,action});
+    async function until(predicate) {
+        let state;
+        for (let i=0;i<60;i++) {
+            state=await read();
+            if (state && predicate(state)) return state;
+            await delay(100);
+        }
+        throw Error('Stream fixture timed out '+JSON.stringify(state));
+    }
+    await until(()=>true);
+    await read(server?'server':'setup');
+    await page.locator('[data-oracle="composer"]').press('Enter');
+    await page.locator('[data-oracle="composerForm"]').evaluate(form=>{
+        const stop = document.createElement('button');
+        stop.type='button';
+        stop.setAttribute('aria-label','Stop');
+        stop.id='fixture-generating';
+        form.append(stop);
+    });
+    await page.evaluate(()=>document.querySelector('main').insertAdjacentHTML('beforeend',
+        '<article data-turn-key="stream-one"><div data-content-search-unit-key="stream:0:user">Question</div>'+
+        '<div data-content-search-unit-key="stream:2:assistant"><div data-markdown-text-style="assistant-message">'+
+        '<p>First stable sentence. Sec</p></div></div></article>'));
+    assert.deepEqual((await until(s=>s.log.length)).log,['First stable sentence.']);
+    await read('end');
+    await delay(450);
+    assert.equal((await read()).log.length,1);
+    await page.evaluate(()=>{
+        const turn=document.querySelector('[data-turn-key="stream-one"]');
+        const copy=turn.cloneNode(true);
+        copy.querySelector('p').textContent='First stable sentence. Second sentence. Tail';
+        turn.replaceWith(copy);
+    });
+    assert.deepEqual((await until(s=>s.log.length===2)).log,['First stable sentence.','Second sentence.']);
+    await read('end');
+    await page.locator('#fixture-generating').evaluate(button=>button.remove());
+    await until(s=>s.log.length===3);
+    await read('end');
+    await until(s=>!s.active);
+    await delay(1300);
+    assert.deepEqual((await read()).log,['First stable sentence.','Second sentence.','Tail']);
+    await page.close();
+    console.log('PASS first sentence during generation, node replacement, final tail and no repeated speech',server?'(Web Audio)':'(browser)');
 }
 
 async function completion(a,b) {
@@ -290,9 +381,15 @@ async function main() {
     }
     console.log('PASS Edge host registration, merge, scoped uninstall, two profiles and defaults');
     if (process.env.TTS_WORKER_TEST==='only') return serviceWorkerRestart(a,b);
+    if (process.env.TTS_STREAM_ONLY) {
+        await streamedReply(a);
+        return await streamedReply(a,true);
+    }
     await overlayModes(a);
     if (process.env.TTS_OVERLAY_ONLY) return;
     await completion(a,b);
+    await streamedReply(a);
+    await streamedReply(a,true);
     const x=await fixture(a,'Alpha'), y=await fixture(b,'Beta');
     assert.notEqual((await x.run()).profile,(await y.run()).profile);
     if (process.env.TTS_CHROME_PATH) {

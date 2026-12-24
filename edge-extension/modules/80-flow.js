@@ -49,6 +49,8 @@
         },
 
         stopTTS(notify = true) {
+            this.clearReplyStream?.();
+            this.nextAutoRead = null;
             const coordinated = this.coordinated?.();
             const saved = coordinated && {
                 context: this.serverAudioContext,

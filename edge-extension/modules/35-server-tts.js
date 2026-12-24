@@ -191,7 +191,7 @@
         },
 
         getEffectiveQueueLookahead() {
-            if (this.coordinated?.()) return 0;
+            if (this.coordinated?.() || this.replyStream) return 0;
             const configured = Math.max(0, Math.round(Number(this.CONFIG.QUEUE_LOOKAHEAD) || 0));
             return configured;
         },

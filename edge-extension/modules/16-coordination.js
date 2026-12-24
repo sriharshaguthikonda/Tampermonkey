@@ -48,6 +48,7 @@
                 this.independent = m.independent;
                 this.profile = m.profile;
                 this.paused = m.state?.paused;
+                this.busy = !!(m.state?.active || m.state?.blocked);
                 if (m.health !== 'online') return this.offline(m.health);
                 this.health = 'online';
                 this.missing = new Set(m.state.items.filter(i=>!i.online && i.profile===m.profile).map(i=>i.id));
@@ -97,6 +98,10 @@
                 if (this.grant?.token !== m.token) return;
                 this.when = m.when;
                 if (m.when === 'now' || r.isPaused || r.waitingForMoreContent) this.halt(false);
+                else if (m.when === 'sentence' && r.replyStream?.waiting) {
+                    const cursor = r.replyStream.cursor;
+                    this.halt(false,{paragraphIndex:r.replyStream.index,startCharIndex:cursor.start});
+                }
                 return;
             }
             if (m.op !== 'grant' || this.grant || this.health !== 'online' || this.independent || this.ack?.token === m.token) return;
@@ -108,6 +113,7 @@
             this.when = '';
             this.wordOffset = null;
             const ref = this.refs.get(m.item.id);
+            if (ref?.cancelled || (ref?.streaming && !r.CONFIG.AUTO_READ_NEW_MESSAGES)) return this.halt(true);
             if (m.kind === 'alert') {
                 this.announce(m,ref).catch(() => {
                     if (this.grant === m) this.halt(true);
@@ -135,7 +141,8 @@
                 } else r.clearActiveAutoReadScope();
                 this.wordOffset = pos.startCharIndex;
                 r.continuousReadingActive = true;
-                r.readFromParagraph(pos.paragraphIndex,{startCharIndex:pos.startCharIndex});
+                if (ref.streaming && r.CONFIG.AUTO_READ_NEW_MESSAGES) r.beginReplyStream(node, pos);
+                else r.readFromParagraph(pos.paragraphIndex,{startCharIndex:pos.startCharIndex});
             } else this.halt(false);
         }
         allowed() {
@@ -254,11 +261,13 @@
             if (this.grant === m) r.triggerTTS(speech);
         }
 
-        async key(node) {
+        async key(node, partial = false) {
             const r = this.reader;
             const exchange = r.exchangeForElement(node);
-            const text = [this.profile,location.origin,location.pathname,r.exchangeKey(exchange) ||
-                r.exchanges().indexOf(exchange),node.textContent.trim()].join('\n');
+            const key = r.exchangeKey(exchange);
+            // A growing reply needs an identity that survives the final text and a reload.
+            const text = [this.profile,location.origin,location.pathname,key ||
+                r.exchanges().indexOf(exchange),partial && key ? '\0stream' : node.textContent.trim()].join('\n');
             const hash = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
             return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
         }
@@ -267,9 +276,11 @@
             for (const exchange of this.reader.exchanges().slice(-100)) {
                 const node = this.reader.resolveInExchange('assistantUnit',exchange);
                 if (!node) continue;
-                const id = await this.key(node);
-                if (this.missing?.has(id)) {
-                    this.refs.set(id,{node});
+                let id = await this.key(node);
+                if (!this.missing?.has(id) && this.reader.streamKey?.(node)) id = await this.key(node,true);
+                if (node.isConnected && this.missing?.has(id)) {
+                    this.refs.set(id,{node,streaming:node===this.reader.getLatestAssistantMessageElement() &&
+                        this.reader.isReplyStreaming?.()});
                     this.send({op:'bind',id,title:document.title});
                 }
             }
@@ -283,14 +294,19 @@
         }
         observe() {
             const r = this.reader;
+            this.previous = r.getLatestAssistantMessageElement();
             document.addEventListener('keydown',e=>{
                 if (e.key === 'Enter' && !e.shiftKey && !e.isComposing &&
                     r.resolveSingleton('composer')?.contains(e.target)) this.begin();
             },true);
             document.addEventListener('click',e=>{
                 if (r.resolveSingleton('stopButton','streaming')?.contains(e.target)) {
+                    const id = this.pending?.earlyId;
                     this.pending=null;
                     this.cancelled=true;
+                    const ref = this.refs.get(id);
+                    if (ref) ref.cancelled = true;
+                    if (id && this.grant?.item.id === id) this.halt(true);
                 }
                 else if (r.resolveSingleton('sendButton','composing')?.contains(e.target)) this.begin();
             },true);
@@ -301,10 +317,12 @@
                 clearTimeout(this.restoreTimer);
                 this.restoreTimer=setTimeout(()=>this.restore(),700);
             }
-            clearTimeout(this.timer);
-            this.timer = setTimeout(()=>this.sample(),180);
+            // Keep one scheduled sample even during continuous DOM mutations.
+            if (!this.timer) this.timer = setTimeout(()=>this.sample(),180);
         }
         async sample() {
+            clearTimeout(this.timer);
+            this.timer = null;
             const r=this.reader;
             if (this.independent || !r.isChatGPTPage) return;
             const streaming = r.getAuditState() === 'streaming';
@@ -313,7 +331,9 @@
                 else this.timer=setTimeout(()=>this.sample(),400);
                 return;
             }
-            if (!this.pending && streaming) this.pending = {path:location.pathname,started:Date.now()};
+            if (!this.pending && streaming) this.pending = {path:location.pathname,started:Date.now(),
+                previousNode:this.previous,previous:this.previous?.textContent};
+            if (!this.pending) this.previous=r.getLatestAssistantMessageElement();
             const turn=this.pending;
             if (!turn) return;
             if (turn.path !== location.pathname) {
@@ -331,7 +351,28 @@
                 turn.text=text;
                 turn.last=Date.now();
             }
-            if (streaming || !text || (turn.previousNode===node && turn.previous?.trim()===text) || !this.profile ||
+            const auto = !!r.CONFIG.AUTO_READ_NEW_MESSAGES;
+            const follow = auto && this.grant?.kind === 'read' && !!(r.CONFIG.LOOP_ON_END || r.CONFIG.AUTO_READ_LOOP_CURRENT_MESSAGE);
+            const priorKey = turn.previousNode && r.streamKey?.(turn.previousNode);
+            const previous = turn.previous?.trim() === text &&
+                (turn.previousNode === node || !priorKey || priorKey === r.streamKey?.(node));
+            if (streaming && turn.earlyId) {
+                const ref = this.refs.get(turn.earlyId);
+                if (ref && ref.node !== node && node && turn.key && turn.key === r.streamKey(node)) ref.node = node;
+            }
+            if (streaming && !turn.earlyId && auto && !this.paused && (!this.busy || follow) &&
+                text && !previous && this.profile && this.health === 'online' &&
+                r.isAutoReadEligibleMessage(node) && !node.querySelector('[role="alert"]') &&
+                r.streamStart?.(node)) {
+                // One ID per growing reply. Do not queue fragments in other profiles.
+                const id = await this.key(node,true);
+                if (this.pending !== turn || turn.earlyId || !node.isConnected || turn.path !== location.pathname) return;
+                turn.key = r.streamKey(node);
+                turn.earlyId = id;
+                this.refs.set(id,{node,streaming:true});
+                this.send({op:'ready',id,title:document.title,auto,partial:true,follow});
+            }
+            if (streaming || !text || previous || !this.profile ||
                 Date.now()-turn.last < Math.max(900,r.CONFIG.AUTO_READ_STABLE_MS || 0)) {
                 this.timer=setTimeout(()=>this.sample(),400);
                 return;
@@ -341,12 +382,16 @@
                 this.pending=null;
                 return;
             }
-            const id=await this.key(node);
+            const id=turn.earlyId || await this.key(node);
             if (turn !== this.pending || !node.isConnected || turn.path!==location.pathname ||
                 text!==node.textContent.trim() || r.getAuditState()==='streaming') return;
             this.pending=null;
-            if (this.refs.has(id)) return;
-            const ready={op:'ready',id,title:document.title,auto:!!r.CONFIG.AUTO_READ_NEW_MESSAGES};
+            this.previous=node;
+            if (turn.earlyId) {
+                const ref=this.refs.get(id);
+                if (!ref || ref.registered || this.grant?.item.id===id) return;
+            } else if (this.refs.has(id)) return;
+            const ready={op:'ready',id,title:document.title,auto,follow};
             this.refs.set(id,{node});
             this.outbox.set(id,ready);
             if (this.outbox.size > 100) {

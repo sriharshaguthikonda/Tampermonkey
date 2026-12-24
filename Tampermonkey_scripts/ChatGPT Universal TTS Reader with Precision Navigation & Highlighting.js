@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         *** ChatGPT Universal TTS Reader with Precision Navigation & Highlighting (Ignore Content Root)
 // @namespace    http://tampermonkey.net/
-// @version      3.23
+// @version      3.24
 // @description  TTS reader skips designated UI elements under #content-root
 // @author       Your Name (updated by AI)
 // @run-at       document-start
@@ -3982,6 +3982,131 @@
         // (See refactor_plan.md section B.1 for the canonical section list.)
         // =============================================================================
 
+        nextStreamSlice(paragraphs, cursor, final) {
+            for (let index = cursor.index; index < paragraphs.length; index++) {
+                const source = paragraphs[index].text;
+                let start = index === cursor.index ? cursor.start : 0;
+                while (start < source.length && /\s/u.test(source[start])) start++;
+                if (start >= source.length) continue;
+                const stops = /[.!?。？！]+["'”’)]*/gu;
+                stops.lastIndex = start;
+                let match;
+                while ((match = stops.exec(source))) {
+                    const end = stops.lastIndex;
+                    if (end < source.length && !/\s/u.test(source[end]) && !/[。？！]/u.test(match[0])) continue;
+                    if (match[0] === '.' && /\b(?:Mr|Mrs|Dr|Ms|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e)$/i.test(
+                        source.slice(Math.max(start, match.index - 10), match.index))) continue;
+                    return {index,start,end,text:source.slice(start,end)};
+                }
+                if (!final && index === paragraphs.length - 1) return null;
+                const end = source.trimEnd().length;
+                return {index,start,end,text:source.slice(start,end)};
+            }
+            return null;
+        },
+
+        isReplyStreaming() {
+            return this.isChatGPTPage && !!this.resolveSingleton('stopButton', 'streaming');
+        },
+
+        streamKey(node) {
+            return this.isChatGPTPage ? this.exchangeKey(this.exchangeForElement(node)) : null;
+        },
+
+        streamStart(node) {
+            this.refreshParagraphsIfNeeded(true);
+            const start = this.resolveAutoReadStartForMessage(node);
+            if (!start) return null;
+            const paragraphs = this.getAssistantParagraphs(node);
+            const cursor = {index: paragraphs.indexOf(this.paragraphsList[start.paragraphIndex]), start: start.startCharIndex};
+            return cursor.index >= 0 && this.nextStreamSlice(paragraphs, cursor, false) ? start : null;
+        },
+
+        beginReplyStream(node, pos) {
+            const index = this.getAssistantParagraphs(node).indexOf(this.paragraphsList[pos.paragraphIndex]);
+            if (index < 0) return this.stopTTS(false);
+            this.replyStream = {node, key:this.streamKey(node), path:location.pathname, started:Date.now(),
+                cursor:{index, start:pos.startCharIndex}, lastChange:Date.now()};
+            this.advanceReplyStream();
+        },
+
+        clearReplyStream() {
+            clearTimeout(this.replyStream?.timer);
+            this.replyStream = null;
+        },
+
+        // Move only after an engine reports that the current sentence finished.
+        // Re-resolve the turn on every boundary because streaming replaces nodes.
+        advanceReplyStream() {
+            const stream = this.replyStream;
+            if (!stream || !this.continuousReadingActive) return;
+            clearTimeout(stream.timer);
+            const wait = () => {
+                stream.timer = setTimeout(() => {
+                    if (this.replyStream === stream) this.advanceReplyStream();
+                }, 250);
+            };
+            if (stream.path !== location.pathname) {
+                if (stream.path.includes('/c/') || !location.pathname.includes('/c/')) return this.stopTTS(false);
+                stream.path = location.pathname;
+            }
+            if (!this.CONFIG.AUTO_READ_NEW_MESSAGES || Date.now() - stream.started > 600000) return this.stopTTS(false);
+            if (this.isPaused) return wait();
+            let node = stream.node;
+            if (!node.isConnected) {
+                const current = this.getLatestAssistantMessageElement();
+                if (!current || !stream.key || this.streamKey(current) !== stream.key) return this.stopTTS(false);
+                stream.node = node = current;
+                this.activeAutoReadMessageElement = this.lastAutoReadMessageElement = node;
+            }
+            if (!this.isAutoReadEligibleMessage(node) || node.querySelector('[role="alert"]')) return this.stopTTS(false);
+            const streaming = this.isReplyStreaming();
+            const text = node.textContent;
+            if (stream.snapshot !== text || streaming) stream.lastChange = Date.now();
+            const final = !streaming && Date.now() - stream.lastChange >= Math.max(900, this.CONFIG.AUTO_READ_STABLE_MS || 0);
+            if (stream.snapshot === text && !final && stream.waiting) return wait();
+            stream.snapshot = text;
+            this.refreshParagraphsIfNeeded(true);
+            const paragraphs = this.getAssistantParagraphs(node);
+            // Appending is safe. A rewritten prefix invalidates the saved offsets.
+            if (stream.prefix && !paragraphs[stream.cursor.index]?.text.startsWith(stream.prefix)) {
+                return this.stopTTS(false);
+            }
+            const piece = this.nextStreamSlice(paragraphs, stream.cursor, final);
+            if (!piece) {
+                if (!final) { stream.waiting = true; return wait(); }
+                this.clearReplyStream();
+                if (this.CONFIG.LOOP_ON_END || this.CONFIG.AUTO_READ_LOOP_CURRENT_MESSAGE) this.loopToTop();
+                else this.stopTTS(false);
+                return;
+            }
+            stream.waiting = false;
+            stream.piece = piece;
+            stream.prefix = paragraphs[piece.index].text.slice(0, piece.end);
+            stream.index = this.paragraphsList.indexOf(paragraphs[piece.index]);
+            this.readFromParagraph(stream.index, {startCharIndex:piece.start});
+        },
+
+        finishReplySlice() {
+            if (this.nextAutoRead) {
+                const next = this.nextAutoRead;
+                this.nextAutoRead = null;
+                if (this.CONFIG.AUTO_READ_NEW_MESSAGES && next === this.getLatestAssistantMessageElement()) {
+                    this.stopTTS(false);
+                    this.startAutoReadFromLatestAssistant();
+                    return true;
+                }
+            }
+            const stream = this.replyStream;
+            if (!stream) return false;
+            if (!stream.piece) return true;
+            const {index, end} = stream.piece;
+            stream.piece = null;
+            stream.cursor = {index, start:end};
+            this.advanceReplyStream();
+            return true;
+        },
+
         initAutoReadObserver() {
             if (this.autoReadObserver) return;
             // Exchanges already on the page only count through the ancestor path;
@@ -3991,7 +4116,7 @@
             this.exchanges().forEach((exchangeEl) => this.autoReadSeenExchanges.add(exchangeEl));
             this.autoReadObserver = new MutationObserver((mutations) => {
                 if (!this.CONFIG.AUTO_READ_NEW_MESSAGES) return;
-                if (this.continuousReadingActive || this.ttsActive || this.isNavigating || this.navKeyHeld) return;
+                if (this.isNavigating || this.navKeyHeld) return;
 
                 const now = Date.now();
                 const touchedMessages = new Set();
@@ -4061,7 +4186,7 @@
 
         scheduleAutoRead() {
             if (!this.CONFIG.AUTO_READ_NEW_MESSAGES) return;
-            clearTimeout(this.autoReadDebounceId);
+            if (this.autoReadDebounceId) return;
             this.autoReadDebounceId = setTimeout(() => {
                 this.autoReadDebounceId = null;
                 this.startAutoReadFromLatestAssistant();
@@ -4175,22 +4300,39 @@
         },
 
         startAutoReadFromLatestAssistant() {
-            if (!this.CONFIG.AUTO_READ_NEW_MESSAGES) return;
-            if (this.continuousReadingActive || this.ttsActive || this.isNavigating || this.navKeyHeld) return;
+            if (!this.CONFIG.AUTO_READ_NEW_MESSAGES || this.isNavigating || this.navKeyHeld) return;
+            const busy = this.continuousReadingActive || this.ttsActive;
+            if (busy && !(this.CONFIG.LOOP_ON_END || this.isCurrentAutoReadLoopActive())) return;
 
-            this.refreshParagraphsIfNeeded(true);
             const messageElement = this.getLatestAssistantMessageElement();
             if (!this.isAutoReadEligibleMessage(messageElement)) return;
             if (this.lastAutoReadMessageElement === messageElement) return;
-            const now = Date.now();
-            if (this.lastAutoReadTriggeredAt && now - this.lastAutoReadTriggeredAt < this.CONFIG.AUTO_READ_COOLDOWN_MS) return;
-            const lastMutationAt = this.autoReadMessageActivity.get(messageElement);
-            if (lastMutationAt && now - lastMutationAt < this.CONFIG.AUTO_READ_STABLE_MS) {
+            const streaming = this.isReplyStreaming?.();
+            if (this.lastAutoReadMessageElement && this.streamKey) {
+                const key = this.streamKey(messageElement);
+                if (key && key === this.lastAutoReadKey) return;
+            }
+            if (busy) {
+                if (!streaming || this.streamStart(messageElement)) this.nextAutoRead = messageElement;
+                return;
+            }
+            if (streaming && !this.streamStart(messageElement)) {
                 this.scheduleAutoRead();
                 return;
             }
+            const now = Date.now();
+            if (!streaming && this.lastAutoReadTriggeredAt && now - this.lastAutoReadTriggeredAt < this.CONFIG.AUTO_READ_COOLDOWN_MS) {
+                this.scheduleAutoRead();
+                return;
+            }
+            const lastMutationAt = this.autoReadMessageActivity.get(messageElement);
+            if (!streaming && lastMutationAt && now - lastMutationAt < this.CONFIG.AUTO_READ_STABLE_MS) {
+                this.scheduleAutoRead();
+                return;
+            }
+            if (!streaming) this.refreshParagraphsIfNeeded(true);
             const messageParagraphs = this.getAssistantParagraphs(messageElement);
-            if (messageParagraphs.length < this.CONFIG.AUTO_READ_MIN_PARAGRAPHS) {
+            if (!streaming && messageParagraphs.length < this.CONFIG.AUTO_READ_MIN_PARAGRAPHS) {
                 this.scheduleAutoRead();
                 return;
             }
@@ -4202,9 +4344,11 @@
             }
 
             this.lastAutoReadMessageElement = messageElement;
+            this.lastAutoReadKey = this.streamKey?.(messageElement);
             this.lastAutoReadTriggeredAt = now;
             this.setActiveAutoReadScope(messageElement, start.paragraphIndex, start.startCharIndex);
             this.continuousReadingActive = true;
+            if (streaming) return this.beginReplyStream(messageElement, start);
             this.readFromParagraph(start.paragraphIndex, { startCharIndex: start.startCharIndex });
         },
 
@@ -4318,6 +4462,8 @@
                 clearTimeout(this.autoReadDebounceId);
                 this.autoReadDebounceId = null;
                 this.lastAutoReadMessageElement = null;
+                this.nextAutoRead = null;
+                if (this.replyStream) this.stopTTS(false);
                 this.lastAutoReadTriggeredAt = 0;
                 this.clearActiveAutoReadScope();
             }
@@ -4532,6 +4678,7 @@
                 startCharOffset = sliced.startCharIndex;
             }
 
+            if (this.replyStream?.index === index) textToSpeak = this.replyStream.piece.text;
             const utterance = this.createUtterance(textToSpeak, para.speakerEmoji);
 
             utterance.onstart = () => this.onUtteranceStart(index, startCharOffset);
@@ -4550,7 +4697,7 @@
             if (this.paragraphsDirty) {
                 this.refreshParagraphsIfNeeded(true);
             }
-            const maxIndex = Math.min(this.paragraphsList.length - 1, startIndex + this.CONFIG.QUEUE_LOOKAHEAD);
+            const maxIndex = this.replyStream ? startIndex : Math.min(this.paragraphsList.length - 1, startIndex + this.CONFIG.QUEUE_LOOKAHEAD);
             for (let i = startIndex; i <= maxIndex; i++) {
                 this.enqueueParagraph(i);
             }
@@ -4585,6 +4732,7 @@
 
             if (this.pointerLoopId) cancelAnimationFrame(this.pointerLoopId);
             this.updatePointerArrow();
+            if (this.replyStream) return;
             this.prewrapNextParagraph(index);
             
             // KEY BEHAVIORAL FIX: Fill entire lookahead window immediately when paragraph starts
@@ -4602,6 +4750,7 @@
 
             if (!this.continuousReadingActive) return;
 
+            if (this.finishReplySlice()) return;
             const refreshedIndex = this.refreshParagraphIndex(index);
             if (this.shouldLoopCurrentAutoReadMessageAfterIndex(refreshedIndex)) {
                 this.loopToTop();
@@ -4951,6 +5100,8 @@
         },
 
         stopTTS(notify = true) {
+            this.clearReplyStream();
+            this.nextAutoRead = null;
             this.ttsActive = false;
             this.isPaused = false;
             this.isNavigating = false;

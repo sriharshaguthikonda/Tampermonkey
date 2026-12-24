@@ -43,7 +43,9 @@
                 : 0;
             this.queuedStartOffsets.delete(index);
 
-            const queuedSpeech = this.getQueuedSpeechForIndex(index, para, requestedOffset);
+            const slice = this.replyStream?.index === index && this.replyStream.piece;
+            const queuedSpeech = this.getQueuedSpeechForIndex(index,
+                slice ? {...para,text:para.text.slice(0,slice.end),speechUnits:null} : para, requestedOffset);
             let utteranceText = queuedSpeech.utteranceText;
             let startOffset = queuedSpeech.startOffset;
             const speakerEmoji = queuedSpeech.speakerEmoji || para.speakerEmoji;
@@ -160,6 +162,7 @@
 
             if (this.pointerLoopId) cancelAnimationFrame(this.pointerLoopId);
             this.updatePointerArrow();
+            if (this.replyStream) return;
             this.prewrapNextParagraph(index);
             
             // KEY BEHAVIORAL FIX: Fill entire lookahead window immediately when paragraph starts
@@ -206,6 +209,7 @@
                 return;
             }
 
+            if (this.finishReplySlice?.()) return;
             const refreshedIndex = this.refreshParagraphIndex(index);
             if (this.coordinatedEnd?.(refreshedIndex)) return;
             if (this.coordinated?.() && this.channel.boundary(refreshedIndex+1,0)) return;
