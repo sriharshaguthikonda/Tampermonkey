@@ -906,6 +906,7 @@
             if (this.processedParagraph.usesCssHighlights || (Array.isArray(this.processedParagraph.wordRanges) && this.processedParagraph.wordRanges.length > 0)) {
                 const range = this.processedParagraph.wordRanges[idx];
                 if (range && typeof this.setCssWordHighlightRange === 'function' && this.setCssWordHighlightRange(range)) {
+                    this.followHighlightedLine?.();
                     return;
                 }
                 return;
@@ -914,6 +915,7 @@
             if (!this.isWordSpanConnected(span)) return;
             span.classList.add('tts-current-word');
             this.currentWordSpan = span;
+            this.followHighlightedLine?.();
         },
 
         scheduleServerWordHighlights(sentenceText, sentenceStartOffset, durationMs, offsetMs = 0) {

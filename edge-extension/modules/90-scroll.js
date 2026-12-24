@@ -34,9 +34,59 @@
             return true;
         },
 
+        scrollReadingLine(element, range) {
+            const doc = element.ownerDocument;
+            const win = doc?.defaultView;
+            const root = doc?.scrollingElement;
+            if (!win || !root || !element.getBoundingClientRect) {
+                element.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+                return;
+            }
+            let host = root;
+            for (let p = element.parentElement; p && p !== root; p = p.parentElement) {
+                if (p.scrollHeight > p.clientHeight && /^(auto|scroll)$/.test(win.getComputedStyle(p).overflowY)) {
+                    host = p;
+                    break;
+                }
+            }
+            const box = host === root ? null : host.getBoundingClientRect();
+            const top = Math.max(0, box?.top ?? 0);
+            let bottom = Math.min(win.innerHeight, box?.bottom ?? win.innerHeight);
+            if (this.isChatGPTPage) {
+                const composer = this.resolveSingleton?.('composer');
+                const edge = composer?.getBoundingClientRect?.().top;
+                if (edge > top + (bottom - top) / 2) bottom = Math.min(bottom, edge);
+            }
+            const height = bottom - top;
+            if (height < 40) return;
+            const rect = range?.getClientRects?.()[0] || element.getBoundingClientRect();
+            // For a long paragraph use its first line until a word is highlighted.
+            const line = rect.height > height / 2 ? rect.top + 20 : rect.bottom;
+            if (rect.top >= top + 8 && line <= top + height * 0.81) return;
+            const delta = line - (top + height * 0.73);
+            const next = Math.min(host.scrollHeight - host.clientHeight, Math.max(0, host.scrollTop + delta));
+            if (Math.abs(next - host.scrollTop) < 1) return;
+            const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+            host.scrollTo({top:next, behavior:reduced ? 'instant' : 'smooth'});
+            return true;
+        },
+
+        followHighlightedLine() {
+            if (!this.CONFIG.AUTO_SCROLL_ENABLED || this.CONFIG.AUTO_SCROLL_MODE !== 'paragraph' ||
+                !this.canAutoScrollNow() || this.autoScrollInProgress || !this.lastSpokenElement?.isConnected) return;
+            const now = Date.now();
+            if (now - this.lastScrollTime < this.CONFIG.SCROLL_THROTTLE_MS) return;
+            this.lastScrollTime = now;
+            this.scrollElementToCenter(this.lastSpokenElement);
+        },
+
         scrollElementToCenter(element) {
             if (!element) return;
             if (element.isConnected === false) return;
+            const span = this.currentWordSpan;
+            const word = span?.isConnected && element.contains?.(span) ? span : element;
+            const range = this.currentWordRange;
+            if (!this.scrollReadingLine(word, range && element.contains?.(range.startContainer) ? range : null)) return;
             this.autoScrollInProgress = true;
             if (this.autoScrollInProgressId) {
                 clearTimeout(this.autoScrollInProgressId);
@@ -45,7 +95,6 @@
                 this.autoScrollInProgress = false;
                 this.autoScrollInProgressId = null;
             }, this.CONFIG.AUTO_SCROLL_SUPPRESS_SCROLL_MS);
-            element.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
         },
 
         markUserInteraction() {

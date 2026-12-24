@@ -621,7 +621,37 @@ function testServerPlaybackScrollsBeforePreparingWordSpans() {
     assert.deepStrictEqual(calls.slice(0, 3), ['start-scroll', 'center-target', 'prepare']);
 }
 
+function testReadingLineClearsComposerInNestedScroller() {
+    const r = makeScrollReader();
+    const calls = [];
+    const host = {
+        scrollTop: 200, scrollHeight: 1500, clientHeight: 700,
+        getBoundingClientRect: () => ({top:100,bottom:800}),
+        scrollTo: options => calls.push(options)
+    };
+    const doc = {scrollingElement:{},defaultView:{
+        innerHeight:900, getComputedStyle:()=>({overflowY:'auto'}),
+        matchMedia:()=>({matches:true})
+    }};
+    const word = {isConnected:true, parentElement:host, ownerDocument:doc};
+    r.isChatGPTPage = true;
+    r.resolveSingleton = () => ({getBoundingClientRect:()=>({top:700})});
+    r.lastSpokenElement = {isConnected:true,contains:()=>true};
+    r.currentWordSpan = word;
+    word.getBoundingClientRect = () => ({top:680,bottom:695,height:15});
+    r.userInteractingUntil = Date.now()+2000;
+    r.followHighlightedLine();
+    assert.equal(calls.length,0);
+    r.userInteractingUntil = 0;
+    r.followHighlightedLine();
+    assert.equal(calls[0].top,200+695-(100+600*0.73));
+    assert.equal(calls[0].behavior,'instant');
+    r.scrollReadingLine(word,{getClientRects:()=>[{top:500,bottom:515,height:15}]});
+    assert.equal(calls.length,1);
+}
+
 const tests = [
+    testReadingLineClearsComposerInNestedScroller,
     testAutoReadStartsAfterConfiguredCharacters,
     testAutoReadStartsAfterConfiguredWords,
     testAutoReadStartsAfterConfiguredSentences,
