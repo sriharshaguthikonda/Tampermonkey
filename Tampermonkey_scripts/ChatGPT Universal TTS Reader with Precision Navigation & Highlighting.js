@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         *** ChatGPT Universal TTS Reader with Precision Navigation & Highlighting (Ignore Content Root)
 // @namespace    http://tampermonkey.net/
-// @version      3.24
+// @version      3.25
 // @description  TTS reader skips designated UI elements under #content-root
 // @author       Your Name (updated by AI)
 // @run-at       document-start
@@ -2907,6 +2907,7 @@
 
             return {
                 rawText,
+                cleanedText: cleaned,
                 speakerEmoji,
                 text: this.trimGapForParagraphEnd(cleaned)
             };
@@ -2914,7 +2915,7 @@
 
         getTextDataFromElement(element) {
             if (!element) {
-                return { rawText: '', speakerEmoji: '', text: '' };
+                return { rawText: '', cleanedText: '', speakerEmoji: '', text: '' };
             }
 
             const storedSpeakerEmoji = element.getAttribute('data-tts-speaker-emoji') || '';
@@ -3608,6 +3609,7 @@
                 const metadata = this.getTextDataFromElement(element);
                 return {
                     element,
+                    cleanedText: metadata.cleanedText,
                     text: metadata.text,
                     speakerEmoji: metadata.speakerEmoji
                 };
@@ -3982,12 +3984,33 @@
         // (See refactor_plan.md section B.1 for the canonical section list.)
         // =============================================================================
 
+        // The spoken text is the cleaned text minus its final terminators, so the
+        // cleaned text is where sentence ends are found and offsets are checked.
+        streamSourceText(paragraph) {
+            const text = String(paragraph?.text ?? '');
+            const cleaned = paragraph?.cleanedText;
+            return typeof cleaned === 'string' && cleaned.startsWith(text) ? cleaned : text;
+        },
+
         nextStreamSlice(paragraphs, cursor, final) {
             for (let index = cursor.index; index < paragraphs.length; index++) {
-                const source = paragraphs[index].text;
+                const para = paragraphs[index];
+                const source = this.streamSourceText(para);
                 let start = index === cursor.index ? cursor.start : 0;
-                while (start < source.length && /\s/u.test(source[start])) start++;
-                if (start >= source.length) continue;
+                while (start < para.text.length && /\s/u.test(para.text[start])) start++;
+                if (start >= para.text.length) continue;
+                if (start > 0) {
+                    // Leftover punctuation from the sentence just spoken is not a
+                    // new sentence; skip it and following space, mid-paragraph only.
+                    for (;;) {
+                        while (start < para.text.length && /[.!?。？！"'”’)]/u.test(para.text[start])) start++;
+                        if (start >= para.text.length) break;
+                        const skip = start;
+                        while (start < para.text.length && /\s/u.test(para.text[start])) start++;
+                        if (start === skip) break;
+                    }
+                    if (start >= para.text.length) continue;
+                }
                 const stops = /[.!?。？！]+["'”’)]*/gu;
                 stops.lastIndex = start;
                 let match;
@@ -3996,11 +4019,19 @@
                     if (end < source.length && !/\s/u.test(source[end]) && !/[。？！]/u.test(match[0])) continue;
                     if (match[0] === '.' && /\b(?:Mr|Mrs|Dr|Ms|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e)$/i.test(
                         source.slice(Math.max(start, match.index - 10), match.index))) continue;
-                    return {index,start,end,text:source.slice(start,end)};
+                    // A trailing period after a digit or one capital may still grow
+                    // into a decimal or an initialism, so let it wait for more text.
+                    const before = match.index ? source[match.index - 1] : '';
+                    if (!/\S/u.test(source.slice(end)) && (/[0-9]/u.test(before) ||
+                        (match[0] === '.' && /[A-Z]/u.test(before) &&
+                            (match.index < 2 || /[^A-Za-z]/u.test(source[match.index - 2]))))) continue;
+                    return {index,start,end,text:para.text.slice(start,end)};
                 }
                 if (!final && index === paragraphs.length - 1) return null;
                 const end = source.trimEnd().length;
-                return {index,start,end,text:source.slice(start,end)};
+                // Nothing with a letter or a digit in it is not worth an utterance.
+                if (!/[\p{L}\p{N}]/u.test(para.text.slice(start,end))) continue;
+                return {index,start,end,text:para.text.slice(start,end)};
             }
             return null;
         },
@@ -4069,7 +4100,7 @@
             this.refreshParagraphsIfNeeded(true);
             const paragraphs = this.getAssistantParagraphs(node);
             // Appending is safe. A rewritten prefix invalidates the saved offsets.
-            if (stream.prefix && !paragraphs[stream.cursor.index]?.text.startsWith(stream.prefix)) {
+            if (stream.prefix && !this.streamSourceText(paragraphs[stream.cursor.index]).startsWith(stream.prefix)) {
                 return this.stopTTS(false);
             }
             const piece = this.nextStreamSlice(paragraphs, stream.cursor, final);
@@ -4082,7 +4113,7 @@
             }
             stream.waiting = false;
             stream.piece = piece;
-            stream.prefix = paragraphs[piece.index].text.slice(0, piece.end);
+            stream.prefix = this.streamSourceText(paragraphs[piece.index]).slice(0, piece.end);
             stream.index = this.paragraphsList.indexOf(paragraphs[piece.index]);
             this.readFromParagraph(stream.index, {startCharIndex:piece.start});
         },

@@ -202,12 +202,14 @@ async function streamedReply(a,server=false) {
                 r.isServerVoiceSelected=()=>action==='server';
                 if (action==='server') {
                     r.getSelectedServerVoiceId=()=>'fixture';
+                    // Three seconds of silence once the three-turn phase asks for it.
                     r.sendRuntimeMessageAsync=async message=>{
                         if (message.action!=='synthesizeServerTts') return {ok:true};
                         r.testAudio.push(message.text);
-                        return {ok:true,pcmBase64:btoa('\0'.repeat(3200)),sampleRate:16000};
+                        return {ok:true,pcmBase64:btoa('\0'.repeat(r.testPcmBytes||3200)),sampleRate:16000};
                     };
                 }
+                r.testPcmBytes=0;
                 r.testAudio=[];
                 r.speechSynthesis={speaking:false,pending:false,getVoices:()=>[],
                     speak(u) {
@@ -221,7 +223,14 @@ async function streamedReply(a,server=false) {
                 synth.current=null; synth.speaking=false;
                 u?.onend?.();
             }
-            return {log:r.testAudio,active:!!r.channel.grant};
+            if (action==='follow' || action==='noloop') {
+                r.CONFIG.LOOP_ON_END=action==='follow';
+                if (action==='follow') {r.testAudio=[];r.testPcmBytes=96000;}
+            }
+            return {log:r.testAudio,active:!!r.channel.grant,when:r.channel.when,
+                pending:!!r.channel.pending,partial:!!r.channel.pending?.earlyId,status:r.getAuditState(),
+                auto:r.CONFIG.AUTO_READ_NEW_MESSAGES,loop:r.CONFIG.LOOP_ON_END,
+                cursor:r.replyStream?{index:r.replyStream.cursor.index,start:r.replyStream.cursor.start}:null};
         }});
         if (result.error) throw Error(result.error.message);
         return result.result;
@@ -267,8 +276,62 @@ async function streamedReply(a,server=false) {
     await until(s=>!s.active);
     await delay(1300);
     assert.deepEqual((await read()).log,['First stable sentence.','Second sentence.','Tail']);
-    await page.close();
     console.log('PASS first sentence during generation, node replacement, final tail and no repeated speech',server?'(Web Audio)':'(browser)');
+    await read('follow');
+    // Web Audio ends each silent sentence by itself; browser speech ends on request.
+    const finish=()=>server?Promise.resolve():read('end');
+    const markup=(key,text)=>'<article data-turn-key="'+key+'">'+
+        '<div data-content-search-unit-key="'+key+':0:user">Q</div>'+
+        '<div data-content-search-unit-key="'+key+':2:assistant"><div data-markdown-text-style="assistant-message">'+
+        '<p>'+text+'</p></div></div></article>';
+    const say=async (key,text,streaming=false)=>{
+        await page.locator('[data-oracle="composer"]').press('Enter');
+        if (streaming) await page.locator('[data-oracle="composerForm"]').evaluate(form=>{
+            const b=document.createElement('button');
+            b.type='button'; b.id='fixture-follow-generating';
+            b.setAttribute('aria-label','Stop'); form.append(b);
+        });
+        await page.evaluate(html=>document.querySelector('main').insertAdjacentHTML('beforeend',html),markup(key,text));
+    };
+    // A re-render gives the same turn a new node while it is still generating.
+    const replace=(key,text)=>page.evaluate(({key,html})=>{
+        const turn=document.querySelector('[data-turn-key="'+key+'"]');
+        turn.insertAdjacentHTML('afterend',html);
+        turn.remove();
+    },{key,html:markup(key,text)});
+    const transfer=async count=>{
+        const before=await until(s=>s.when==='sentence');
+        assert.equal(before.log.length,count,'new speech must wait for the old sentence to finish');
+        await finish();
+        await until(s=>s.log.length===count+1);
+    };
+    await say('follow-a','Follow one.');
+    await until(s=>s.log.length===1);
+    await say('follow-b','Follow one.'); // same text, different reply
+    await transfer(1);
+    await say('follow-c','Follow three.',true);
+    const yielding=await until(s=>s.when==='sentence');
+    assert.equal(yielding.partial,true,'a generating reply registers before it settles');
+    assert.equal(await page.locator('#fixture-follow-generating').count(),1);
+    await transfer(2);
+    await replace('follow-c','Follow three. Next. And a fra');
+    await finish();
+    assert.equal((await until(s=>s.log.length===4)).log[3],'Next.');
+    assert.equal((await read()).cursor.start,13); // moves only when a sentence finishes
+    await finish();
+    await until(s=>s.cursor?.start===19);
+    await delay(450);
+    const held=await read();
+    assert.equal(held.log.length,4,'an unfinished fragment waits for generation to end');
+    await read('noloop');
+    await page.locator('#fixture-follow-generating').evaluate(b=>b.remove());
+    assert.equal((await until(s=>s.log.length===5)).log[4],'And a fra');
+    await finish();
+    assert.equal((await until(s=>!s.active)).cursor,null);
+    await delay(1300);
+    assert.deepEqual((await read()).log,['Follow one','Follow one','Follow three','Next.','And a fra']);
+    console.log('PASS same-tab A -> B -> C, identical replies, early handoff while generating, node replacement and no extra loops',server?'(Web Audio)':'(browser)');
+    await page.close();
 }
 
 async function completion(a,b) {
