@@ -83,6 +83,24 @@ function setup() {
     assert.equal(c.grant,null);
     receive(grant);
     assert.equal(c.grant,null,'cannot replay a retired grant');
+    c.request(()=>{});
+    const second={...grant,item:{id:sent.at(-1).id},token:'fenced',leaseMs:90000};
+    receive(second);
+    c.expires=0;
+    receive({op:'renewed',token:'stale'});
+    assert.equal(c.allowed(),false,'expired grant fences itself before starting more speech');
+    assert.equal(sent.at(-1).token,'fenced');
+    assert.equal(sent.at(-1).natural,false);
+    const lost={op:'yield',when:'now',token:'undelivered',item:{doc:c.doc,profile:c.profile}};
+    receive({...lost,item:{...lost.item,doc:'olderDoc'}});
+    assert.equal(sent.at(-1).token,'fenced','must not release another document');
+    r.speechSynthesis.pending=true;
+    receive(lost);
+    assert.equal(sent.at(-1).token,'fenced','must wait until local speech is drained');
+    r.speechSynthesis.pending=false;
+    await delay(130);
+    assert.equal(sent.at(-1).token,'undelivered');
+    assert.equal(sent.at(-1).unstarted,true);
 
     let summaryCalls=0, announcement;
     context.chrome.runtime.sendMessage=async m=>{

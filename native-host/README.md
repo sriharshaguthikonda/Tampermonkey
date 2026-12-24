@@ -52,6 +52,8 @@ Each profile opens a native stdio bridge. Protocol v1 uses a four-byte little-en
 
 A profile registers its document addresses. The broker commits a unique token before granting either speech or a notification. A manual start requests immediate cancellation. An automatic switch waits for a boundary. The old document confirms browser speech is no longer speaking or pending and its Web Audio contexts are closed. Only the matching profile, document, tab and token can release a grant. A disconnect, restart or missed heartbeat blocks reassignment until confirmed. A timeout alone never grants playback.
 
+The reader also fences itself if the broker stops acknowledging heartbeats. After losing a grant in transit, only the original live document can confirm that it never started. The broker can then retry with a fresh token. A new document cannot clear another reader's block. The last 256 control request IDs suppress repeated commands. Repeated manual starts in a tab update its manual bookmark without replacing unread replies.
+
 Run from the repository root on Windows.
 
 ```powershell
@@ -60,7 +62,10 @@ node test_coordinated_speech.js
 node native-host/test.cjs
 # Optional Edge checks require Playwright and a local English voice.
 $env:TTS_NATIVE_VOICE_TEST = '1'
+$env:TTS_WORKER_TEST = '1'
 node native-host/test-edge.cjs
 ```
 
 The Edge test uses temporary unpacked extensions, profiles, test-only host registrations and a synthetic ChatGPT page. It removes those registrations on exit. Set `PLAYWRIGHT_PATH` to an existing Playwright package directory if necessary. Omit the voice flag to use a simulated speech device plus real Web Audio. A silent test can verify start, cancellation and completion events. Audible overlap, actual live replies, configured local inference, and coexistence on a separate Windows installation still require listening or deployment checks.
+
+The worker test terminates only the test extension's service worker during playback. Set `TTS_WORKER_TEST` to `only` for this check alone. To include a Chrome cross-browser handoff, set `TTS_CHROME_PATH` to a Chrome for Testing executable that supports unpacked extensions.

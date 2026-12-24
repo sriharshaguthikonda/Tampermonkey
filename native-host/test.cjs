@@ -60,6 +60,8 @@ async function exercise(a,b) {
     a.send({op:'manual',id:'manualA11'});
     const manual=await a.next('grant');
     assert.equal(manual.kind,'read');
+    a.send({op:'heartbeat',token:manual.token});
+    assert.equal((await a.next('renewed')).token,manual.token);
     b.send({op:'ready',id:'readyB21',auto:true});
     assert.equal((await a.next('yield')).when,'sentence');
     await b.none('grant');
@@ -85,6 +87,7 @@ async function exercise(a,b) {
     b.send({op:'settings',mode:'queue',alert:'none',words:200,resume:true});
     await a.next('state',m=>m.state.mode==='queue' && m.state.words===100);
     for (const id of ['queueA01','queueA01','queueA02']) a.send({op:'ready',id,auto:true});
+    assert.equal((await a.next('alreadySeen')).id,'queueA01');
     assert.equal((await b.next('yield')).when,'loop');
     await a.none('grant');
     b.send({op:'stopped',token:priority.token,natural:true,loop:true});
@@ -100,7 +103,7 @@ async function exercise(a,b) {
     a.send({op:'settings',mode:'continue',alert:'none',words:20,resume:true});
     a.send({op:'manual',id:'pauseTest'});
     const first=await a.next('grant');
-    b.send({op:'pause'});
+    b.send({op:'pause',request:'pauseCommand01'});
     assert.equal((await a.next('yield')).when,'now');
     a.send({op:'stopped',token:first.token,natural:false,paragraph:3,offset:11});
     await b.next('state',m=>m.state.paused && !m.state.active);
@@ -110,6 +113,8 @@ async function exercise(a,b) {
     const resumed=await a.next('grant');
     assert.equal(resumed.item.offset,11);
     assert.notEqual(resumed.token,first.token);
+    b.send({op:'pause',request:'pauseCommand01'});
+    await a.none('yield');
     b.send({op:'stop'});
     await a.next('yield');
     a.send({op:'stopped',token:resumed.token,natural:false});
@@ -152,6 +157,39 @@ async function interruptTest(a, b) {
     await b.none("grant", 150);
 }
 
+const pauseDuringAlert = async (a, b) => {
+    a.send({ op: "settings", mode: "continue", alert: "preview", words: 20, resume: true });
+    a.send({ op: "manual", id: "pauseA13" });
+    const g = await a.next("grant");
+    b.send({ op: "ready", id: "previewB2", auto: true });
+    const y1 = await a.next("yield");
+    assert.equal(y1.when, "sentence");
+    a.send({ op: "stopped", token: g.token, natural: false, paragraph: 2, offset: 70 });
+    const alert = await b.next("grant");
+    assert.equal(alert.kind, "alert");
+    b.send({ op: "pause" });
+    const y2 = await b.next("yield");
+    assert.equal(y2.token,alert.token);
+    assert.equal(y2.when,"now");
+    // A different profile cannot stop B, even when it knows the token.
+    a.send({ op: "stopped", token: y2.token, natural: false });
+    await a.none("grant",120);
+    b.send({op:"stopped",token:y2.token,natural:false});
+    await b.none("grant",120);
+    await a.none("grant",120);
+    b.send({ op: "resume" });
+    const r = await a.next("grant");
+    assert.equal(r.kind, "read");
+    assert.equal(r.item.id, g.item.id);
+    assert.equal(r.item.paragraph, 2);
+    assert.equal(r.item.offset, 70);
+    a.send({ op: "stopped", token: g.token, natural: false, paragraph: 2, offset: 70 });
+    a.send({ op: "stop" });
+    const y3 = await a.next("yield");
+    assert.equal(y3.token, r.token);
+    a.send({op:"stopped",token:r.token,natural:false});
+};
+
 async function main() {
     const compiler=path.join(process.env.WINDIR,'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
     child.execFileSync(compiler,['/nologo','/target:exe','/define:TEST,SHORT_LEASE','/r:System.Web.Extensions.dll','/out:'+exe,
@@ -167,6 +205,7 @@ async function main() {
     assert.equal(first.state.alert,'chime');
     await exercise(a,b);
     await interruptTest(a,b);
+    await pauseDuringAlert(a,b);
     a.send({op:'manual',id:'disconnectA',title:'Transient title'});
     const g=await a.next('grant');
     a.proc.stdin.end();

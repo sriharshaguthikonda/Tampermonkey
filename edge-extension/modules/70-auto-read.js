@@ -1870,6 +1870,7 @@
                     }
 
                     try {
+                        if (this.coordinated?.() && !this.channel.allowed()) return;
                         source.start(0);
 
                         // Look-ahead scheduling: schedule next sentence during playback
@@ -2191,6 +2192,7 @@
             this.resumeServerAudioPlayback()
                 .then(() => {
                     if (sessionId !== this.playbackSessionId) return;
+                    if (this.coordinated?.() && !this.channel.allowed()) return;
                     source.start(0);
                 })
                 .catch(() => {

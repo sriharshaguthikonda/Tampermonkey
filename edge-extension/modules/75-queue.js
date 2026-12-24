@@ -14,7 +14,7 @@
         // =============================================================================
 
         enqueueParagraph(index) {
-            if (this.coordinated?.() && !this.channel.grant) return;
+            if (this.coordinated?.() && !this.channel.allowed()) return;
             if (!this.continuousReadingActive) return;
             if (this.paragraphsDirty) {
                 this.refreshParagraphsIfNeeded(true);

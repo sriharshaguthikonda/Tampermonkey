@@ -33,14 +33,19 @@ function prepare() {
     }
     fs.cpSync(path.join(__dirname,'../edge-extension'),path.join(root,'edge-extension'),{recursive:true});
     const worker = path.join(root,'edge-extension/coordinator.js');
-    fs.writeFileSync(worker,fs.readFileSync(worker,'utf8').replace(base,name));
+    // Fault injection is confined to the disposable build. The production
+    // service worker has no test message or externally callable control.
+    const source=fs.readFileSync(worker,'utf8').replace(base,name);
+    const hook="if (m.op === 'grant' && globalThis.dropOneGrant) { globalThis.dropOneGrant=false; return lost('Test disconnect'); }";
+    assert.ok(source.includes("if (bridge !== native) return;"));
+    fs.writeFileSync(worker,source.replace("if (m.op === 'duplicate')",hook+"\n        if (m.op === 'duplicate')"));
     fs.copyFileSync(path.join(__dirname,'../build.js'),path.join(root,'build.js'));
     execFileSync(process.execPath,[path.join(root,'build.js')],{stdio:'inherit'});
 }
-async function open(channel, panel) {
+async function open(channel, panel, executablePath) {
     const ext = path.join(root,'dist',channel);
     const context = await chromium.launchPersistentContext('',{
-        channel:'msedge',headless:true,timeout:25000,
+        ...(executablePath ? {executablePath} : {channel:'msedge'}),headless:true,timeout:25000,
         args:['--disable-extensions-except='+ext,'--load-extension='+ext,'--no-first-run','--disable-background-networking']
     });
     contexts.push(context);
@@ -53,15 +58,16 @@ async function open(channel, panel) {
     await ui.goto(new URL(panel,worker.url()).href);
     await ui.locator('#ttsp').waitFor();
     assert.ok((await ui.locator('#ttsp code').textContent()).includes(id));
-    return {id,worker,ui,context};
+    return {id,worker,ui,context,version:context.browser().version()};
 }
-async function fixture({context,worker}, label) {
+async function fixture(owner, label) {
+    const {context}=owner;
     const page = await context.newPage();
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('http://127.0.0.1:57319/**',r=>r.fulfill({contentType:'text/html',
         body:'<!doctype html><title>Fixture '+label+'</title><main><p>First complete sentence. Another sentence follows.</p><p>Last paragraph here.</p></main>'}));
     await page.goto('http://127.0.0.1:57319/'+label);
-    const run = (action='view',arg=null)=>worker.evaluate(async ({label,action,arg})=>{
+    const run = (action='view',arg=null)=>owner.worker.evaluate(async ({label,action,arg})=>{
         const tab = (await chrome.tabs.query({url:'http://127.0.0.1/*'})).find(t=>t.url.endsWith('/'+label));
         const [result] = await chrome.scripting.executeScript({target:{tabId:tab.id},args:[action,arg],func:(action,arg)=>{
             const r=window.__TTSNS?.TTSReader;
@@ -172,6 +178,35 @@ async function completion(a,b) {
     await page.close();
     console.log('PASS synthetic ChatGPT detection with Auto-read off, history suppression, reload binding and dismiss');
 }
+async function serviceWorkerRestart(a,b) {
+    const source=await fixture(a,'Restart');
+    const session=await a.context.newCDPSession(a.ui);
+    const url=a.worker.url();
+    let version;
+    session.on('ServiceWorker.workerVersionUpdated',({versions})=>{
+        const running=versions.find(v=>v.scriptURL===url && v.runningStatus==='running');
+        if (running) version=running.versionId;
+    });
+    await session.send('ServiceWorker.enable');
+    await source.run('play');
+    await source.until(s=>s.speaking);
+    for (let n=0;n<25 && !version;n++) await delay(100);
+    assert.ok(version,'Expected the test extension worker');
+    // Playwright reuses its MV3 Worker handle. A new JS global, not a
+    // second serviceworker event, establishes a real restart.
+    await a.worker.evaluate(()=>{globalThis.beforeRestart=true;});
+    await session.send('ServiceWorker.stopWorker',{versionId:version});
+    const entry=b.ui.locator('#ttsp li').filter({hasText:'Fixture Restart'});
+    await entry.getByText('Resume',{exact:true}).waitFor({timeout:15000});
+    assert.equal(await a.worker.evaluate(()=>globalThis.beforeRestart),undefined);
+    await session.detach();
+    await source.until(s=>s.health==='online' && !s.speaking);
+    await entry.getByText('Resume',{exact:true}).click();
+    await source.until(s=>s.speaking && s.log.length===2);
+    await b.ui.locator('#ttsp').getByText('Stop',{exact:true}).click();
+    await source.until(s=>!s.speaking);
+    console.log('PASS Edge MV3 worker termination, owner cancellation, reconnect and manual resume');
+}
 async function main() {
     prepare();
     const a=await open('prod','options.html');
@@ -196,11 +231,32 @@ async function main() {
         assert.equal(await ui.locator('#ttsp-mode').inputValue(),'continue');
     }
     console.log('PASS Edge host registration, merge, scoped uninstall, two profiles and defaults');
+    if (process.env.TTS_WORKER_TEST==='only') return serviceWorkerRestart(a,b);
     await completion(a,b);
     const x=await fixture(a,'Alpha'), y=await fixture(b,'Beta');
     assert.notEqual((await x.run()).profile,(await y.run()).profile);
+    if (process.env.TTS_CHROME_PATH) {
+        install('-Browser','Chrome','-ExtensionId',a.id);
+        const chrome=await open('prod','options.html',process.env.TTS_CHROME_PATH);
+        await chrome.ui.getByText('Connected across profiles',{exact:true}).waitFor();
+        const other=await fixture(chrome,'Chrome');
+        await other.run('play');
+        await other.until(s=>s.speaking);
+        await a.ui.locator('#ttsp li').filter({hasText:'Fixture Chrome'}).waitFor();
+        await x.run('play');
+        await x.until(s=>s.speaking);
+        assert.equal((await other.run()).speaking,false);
+        await chrome.ui.locator('#ttsp').getByText('Stop',{exact:true}).click();
+        await x.until(s=>!s.speaking);
+        await x.run('setup');
+        console.log('PASS Chrome for Testing '+chrome.version+' to Edge '+a.version+' handoff and shared stop');
+    }
+    await a.worker.evaluate(()=>{globalThis.dropOneGrant=true;});
     await x.run('play');
     const start=await x.until(s=>s.speaking);
+    assert.equal(await a.worker.evaluate(()=>globalThis.dropOneGrant),false);
+    assert.equal(start.log.length,1);
+    console.log('PASS reconnect after losing the first grant before delivery');
     assert.equal(start.log[0],'First complete sentence.');
     await y.run('notify','sampleReply1');
     await x.until(s=>s.when==='sentence');
@@ -258,6 +314,7 @@ async function main() {
         assert.equal((await x.run()).log.filter(s=>s==='start').length,1);
         console.log('PASS local Web Speech voices, silent transfer and natural completion');
     }
+    if (process.env.TTS_WORKER_TEST==='1') await serviceWorkerRestart(a,b);
     assert.deepEqual(errors,[]);
     console.log('PASS shared list, chime handoff, manual priority, stale callback, resume, same-profile tabs and global stop');
 }

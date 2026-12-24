@@ -72,8 +72,28 @@
                 if (r.isChatGPTPage) this.restore();
                 return;
             }
+            if (m.op === 'alreadySeen') {
+                this.outbox.delete(m.id);
+                if (!this.refs.get(m.id)?.registered) this.refs.delete(m.id);
+                return;
+            }
+            if (m.op === 'renewed') {
+                if (m.token === this.grant?.token && this.allowed()) this.expires = Date.now() + this.grant.leaseMs;
+                return;
+            }
             if (m.op === 'yield') {
-                if (!this.grant && this.ack?.token === m.token) this.send(this.ack);
+                if (!this.grant) {
+                    if (this.ack?.token === m.token) this.send(this.ack);
+                    else if (m.when==='now' && m.item?.doc===this.doc && m.item?.profile===this.profile &&
+                        !this.independent && !this.draining && this.health==='online') {
+                        // Worker died between the host saving ownership and this
+                        // document receiving it. Never infer silence from a timeout.
+                        const context = r.serverAudioContext;
+                        r.stopTTS(false);
+                        this.confirmStopped({op:'stopped',token:m.token,natural:false,unstarted:true},context);
+                    }
+                    return;
+                }
                 if (this.grant?.token !== m.token) return;
                 this.when = m.when;
                 if (m.when === 'now' || r.isPaused || r.waitingForMoreContent) this.halt(false);
@@ -81,7 +101,10 @@
             }
             if (m.op !== 'grant' || this.grant || this.health !== 'online' || this.independent || this.ack?.token === m.token) return;
             this.grant = m;
-            this.heartbeat = setInterval(()=>this.send({op:'heartbeat',token:m.token}),15000);
+            this.expires = m.leaseMs ? Date.now()+m.leaseMs : Infinity;
+            this.heartbeat = setInterval(()=>{
+                if (this.grant === m && this.allowed()) this.send({op:'heartbeat',token:m.token});
+            },15000);
             this.when = '';
             this.wordOffset = null;
             const ref = this.refs.get(m.item.id);
@@ -115,8 +138,14 @@
                 r.readFromParagraph(pos.paragraphIndex,{startCharIndex:pos.startCharIndex});
             } else this.halt(false);
         }
+        allowed() {
+            if (!this.grant) return false;
+            if (this.health === 'online' && Date.now() < this.expires) return true;
+            this.halt(false);
+            return false;
+        }
         request(start) {
-            if (this.grant) return start(true);
+            if (this.grant) return start(this.allowed());
             const id = crypto.randomUUID();
             this.refs.set(id, {start,continuous:this.reader.continuousReadingActive});
             if (!this.send({op:'manual',id,title:document.title})) {
@@ -157,13 +186,20 @@
             const context = this.chime;
             this.chime = null;
             if (context) context.close().catch(()=>{});
+            this.confirmStopped(ack,saved.context,context);
+        }
+        confirmStopped(ack,...contexts) {
+            const r = this.reader;
+            this.draining = ack;
             const check = () => {
-                if (this.grant) return;
+                if (this.draining !== ack) return;
+                if (this.grant || this.independent) { this.draining=null; return; }
                 if (r.speechSynthesis.speaking || r.speechSynthesis.pending ||
-                    (saved.context && saved.context.state !== 'closed') || (context && context.state !== 'closed')) {
+                    contexts.some(ctx=>ctx && ctx.state!=='closed')) {
                     setTimeout(check,100);
                     return;
                 }
+                this.draining = null;
                 this.ack = ack;
                 this.send(ack);
             };

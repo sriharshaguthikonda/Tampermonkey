@@ -91,6 +91,10 @@ static partial class Hub
         s.kind = kind;
         i.notify = false;
         if (kind == "read") {
+            // A new seek replaces this document's manual bookmark only. Replies
+            // from that same tab keep their own identity and unread status.
+            if (i.manual) s.items.RemoveAll(x => x != i && x.manual &&
+                x.profile==i.profile && x.doc==i.doc && x.tab==i.tab);
             i.again = false;
             i.status = "playing";
         }

@@ -20,7 +20,9 @@ function status() {
     for (const {port} of pages.values()) post(port, {...info,state:state && {paused:state.paused,items:own}});
 }
 function send(message) {
-    if (native && epoch) post(native, {...message, v:1});
+    if (!native || !epoch) return;
+    const command = ['play','pause','resume','stop','skip','dismiss','focus','settings','confirmSilent'].includes(message.op);
+    post(native, {...message, v:1, request:command ? crypto.randomUUID() : undefined});
 }
 function register(page) {
     send({op:'online', tab:page.tab, doc:page.doc});
@@ -62,6 +64,11 @@ function connect() {
             state = m.state;
             status();
             if (first) for (const page of pages.values()) register(page);
+            return;
+        }
+        if (m.op === 'alreadySeen' || m.op === 'renewed') {
+            const source = pages.get(m.tab);
+            if (source && source.doc === m.doc) post(source.port,m);
             return;
         }
         const page = pages.get(m.item?.tab);

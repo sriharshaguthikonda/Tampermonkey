@@ -11,7 +11,7 @@ using System.Web.Script.Serialization;
 public class Item {
     public string id, profile, doc, status;
     public int tab, paragraph, offset;
-    public bool auto, notify, again, loop, online;
+    public bool auto, notify, again, loop, manual;
     [ScriptIgnore] public string title;
 }
 
@@ -22,12 +22,13 @@ public class State {
     public Item active;
     public List<Item> items = new List<Item>();
     public List<string> seen = new List<string>();
+    public List<string> commands = new List<string>();
 }
 
 public class Message {
-    public string op, id, token, profile, doc, title, mode, alert, connection;
+    public string op, id, token, profile, doc, title, mode, alert, connection, request;
     public int v, tab, words, paragraph, offset;
-    public bool auto, natural, loop, resume;
+    public bool auto, natural, loop, resume, unstarted;
 }
 
 static partial class Hub {
@@ -77,7 +78,7 @@ static partial class Hub {
     static void Send(Item i, string op, string when) {
         var target = clients.FirstOrDefault(p => p.Value == i.profile).Key;
         if (target == null) return;
-        string body = json.Serialize(new {v=1, epoch, seq=++seq, op, when, s.token, s.kind, item=i, s.alert, s.words});
+        string body = json.Serialize(new {v=1, epoch, seq=++seq, op, when, s.token, s.kind, item=i, s.alert, s.words, leaseMs=90000});
         outbound.Add(() => target(body));
     }
 
@@ -146,6 +147,13 @@ static partial class Hub {
             bool tab = m.tab>0 && Valid(m.doc);
             bool known = tab && documents.ContainsKey(addr) && documents[addr]==m.doc;
             var item=s.items.FirstOrDefault(i => i.id==m.id);
+            if (m.request!=null) {
+                if (!Valid(m.request)) return;
+                string key=p+":"+m.request;
+                if (s.commands.Contains(key)) return;
+                s.commands.Add(key);
+                if (s.commands.Count>256) s.commands.RemoveAt(0);
+            }
             switch (m.op) {
                 case "online":
                     if (!tab) return;
@@ -162,14 +170,19 @@ static partial class Hub {
                     item.tab=m.tab; item.doc=m.doc; item.title=Title(m); break;
                 case "manual":
                 case "ready":
-                    if (!known || !Valid(m.id) || item!=null || s.seen.Contains(m.id)) return;
+                    if (!known || !Valid(m.id)) return;
+                    if (item!=null || s.seen.Contains(m.id)) {
+                        send(json.Serialize(new {v=1,epoch,seq=++seq,op="alreadySeen",m.tab,m.doc,m.id}));
+                        return;
+                    }
                     if (s.items.Count>=100) {
                         var old=s.items.FirstOrDefault(i=>i!=s.active && i.id!=s.pendingId && !i.again && i.status=="unread");
                         if (old==null) old=s.items.FirstOrDefault(i=>i!=s.active && i.id!=s.pendingId);
                         if (old==null) return;
                         s.items.Remove(old);
                     }
-                    item=new Item {id=m.id,tab=m.tab,profile=p,doc=m.doc,title=Title(m),auto=m.auto,status="unread"};
+                    item=new Item {id=m.id,tab=m.tab,profile=p,doc=m.doc,title=Title(m),auto=m.auto,
+                        manual=m.op=="manual",status="unread"};
                     s.items.Add(item); s.seen.Add(m.id);
                     if (s.seen.Count>512) s.seen.RemoveAt(0);
                     if (m.op=="manual") Manual(item); else Ready(item);
@@ -178,12 +191,23 @@ static partial class Hub {
                     if (!known || s.active==null || m.token!=s.token || s.active.profile!=p ||
                         s.active.doc!=m.doc || s.active.tab!=m.tab || s.blocked) return;
                     lease.Restart();
+                    send(json.Serialize(new {v=1,epoch,seq=++seq,op="renewed",m.tab,m.doc,m.token}));
                     return;
                 case "stopped":
                     if (s.active==null || m.token!=s.token || s.active.profile!=p || s.active.doc!=m.doc || s.active.tab!=m.tab) return;
-                    s.active.offset=Math.Max(0,m.offset); s.active.paragraph=Math.Max(0,m.paragraph); s.active.loop=m.loop;
+                    // The original document reconnected without ever seeing a
+                    // persisted grant. It may acknowledge silence for itself only.
+                    if (m.unstarted && (!known || !s.blocked || m.natural)) return;
+                    var retry = m.unstarted && s.kind=="read" && s.yieldReason==null &&
+                        s.pendingId==null && !s.paused ? s.active : null;
+                    if (!m.unstarted) {
+                        s.active.offset=Math.Max(0,m.offset);
+                        s.active.paragraph=Math.Max(0,m.paragraph);
+                        s.active.loop=m.loop;
+                    }
                     s.blocked=false;
                     Finish(m.natural);
+                    if (retry!=null) retry.again=true;
                     break;
                 case "focus":
                     if (Online(item)) Send(item,"focus",null);
