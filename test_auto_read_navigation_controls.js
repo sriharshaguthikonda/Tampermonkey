@@ -425,8 +425,44 @@ function makeSelectionSeekReader(config = {}) {
     };
     loadModule(reader, 'edge-extension/modules/50-text.js');
     loadModule(reader, 'edge-extension/modules/70-auto-read.js');
-    loadModule(reader, 'edge-extension/modules/55-selection.js');
-    return { reader, calls };
+    const { context } = loadModule(reader, 'edge-extension/modules/55-selection.js');
+    return { reader, calls, context };
+}
+
+function testDoubleClickSeeksBetweenIdenticalAssistantTurnsWhileLooping() {
+    const { reader, calls, context } = makeSelectionSeekReader({ LOOP_ON_END: true });
+    const text = 'Identical assistant reply.';
+    const turns = ['A', 'B'].map(id => {
+        const node = { textContent: text };
+        const element = { id, contains: child => child === node };
+        return { element, node, text };
+    });
+    reader.paragraphsList = turns;
+    reader.currentParagraphIndex = 0;
+    reader.continuousReadingActive = true;
+    reader.refreshParagraphsIfNeeded = () => {};
+    reader.computeCharIndexWithinParagraphFromRange = () => 'Identical '.length;
+    reader.stopTTS = () => calls.push('stop');
+    let pending;
+    context.setTimeout = callback => { pending = callback; };
+
+    for (const index of [1, 0]) {
+        const turn = turns[index];
+        context.window.getSelection = () => ({
+            rangeCount: 1,
+            getRangeAt: () => ({ startContainer: turn.node })
+        });
+        pending = null;
+        reader.handleSelectionSeek({ type: 'dblclick', button: 0, target: turn.element });
+        assert.strictEqual(typeof pending, 'function');
+        pending();
+        assert.strictEqual(calls.length, 2);
+        assert.strictEqual(calls.shift(), 'stop');
+        const start = calls.shift();
+        assert.strictEqual(start.index, index);
+        assert.strictEqual(start.options.startCharIndex, 'Identical '.length);
+        reader.currentParagraphIndex = index;
+    }
 }
 
 function testDoubleClickSelectionSeekAppliesConfiguredSkipWhenEnabled() {
@@ -661,6 +697,7 @@ const tests = [
     testArrowKeysUseSeparateArrowJumpSegments,
     testEmptyHotkeyDoesNotMatch,
     testDoubleClickSelectionSeekAppliesConfiguredSkipWhenEnabled,
+    testDoubleClickSeeksBetweenIdenticalAssistantTurnsWhileLooping,
     testOffscreenConnectedParagraphCanStillHighlightWords,
     testDisconnectedParagraphDoesNotHighlightWords,
     testDetachedWordSpanIsIgnoredDuringHighlight,
