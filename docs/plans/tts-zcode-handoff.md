@@ -1,8 +1,8 @@
 # Z Code handoff for TTS playback
 
-**Start on `enhance-tts-functionality` at or after `774ce10`.** The two immediate jobs are to establish whether **US Microsoft Ava Neural** can actually read faster than 2× and to fix a reproducible third-reply stall. The Ava run plateaued at 2×. The third-reply bug has a failing local test. Keep their commits separate.
+**Archived on 2026-12-26.** Continue with the [next Z Code implementation plan](tts-zcode-next.md). The owner reported live passes for sequential streaming, muted-tab recovery, cross-profile playback and double-click seeking. The three-turn regression is now committed. The earlier reproduction steps and open items below describe the previous handoff.
 
-**Status 2026-12-25.**
+**Historical status on 2026-12-25.**
 - Done: afee2b2 finds streamed sentence ends on the cleaned text, so the third reply in one tab no longer waits for generation to end (#31); extension 1.37, userscript 3.25.
 - Done: e49129e stops reading with a notice when a browser-voice utterance ends without starting, as in a muted tab, instead of skipping the reply in silence; extension 1.38, userscript 3.26.
 - Done: Ava speed measured twice in isolated Edge and decided at 2x; caps, voice choice and routing are unchanged. See [decision 0002](../decisions/0002-ava-speed-ceiling.md) and [the evidence](../Research/tts-speed-ava/README.md).

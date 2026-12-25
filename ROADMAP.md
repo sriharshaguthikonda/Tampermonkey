@@ -41,14 +41,14 @@ Verification:
 
 ## TTS playback: shared reading, streaming and speed
 
-Plan: [docs/plans/tts-zcode-handoff.md](docs/plans/tts-zcode-handoff.md). Evidence: [docs/Research/tts-speed-ava/](docs/Research/tts-speed-ava/README.md). Decision: [0002](docs/decisions/0002-ava-speed-ceiling.md).
+Start with the [next Z Code implementation plan](docs/plans/tts-zcode-next.md). See the [previous handoff](docs/plans/tts-zcode-handoff.md), [Ava measurements](docs/Research/tts-speed-ava/README.md) and [decision 0002](docs/decisions/0002-ava-speed-ceiling.md).
 
-Status (2026-12-25):
+Status (2026-12-26):
 - Shipped: afee2b2 finds sentence ends on the cleaned text while a reply streams, so the third reply in one tab no longer waits for generation to end (extension 1.37, userscript 3.25).
 - Shipped: e49129e stops reading with a notice when a browser-voice utterance ends without starting, as in a muted tab, instead of skipping the reply in silence (extension 1.38, userscript 3.26).
 - Reviewed: an independent review of both commits found no code defect; the test gaps it found are closed in 445454e and 80801aa.
 - Decided: Ava speaks at 2x at most through Edge, measured twice. Other online natural voices were not measured. Caps, voice choice and routing are unchanged.
-- Open: live verification of 1.38 in real Edge profiles, a production build and reload, and listening checks.
+- The owner reported live passes for cross-profile playback (#29), double-click seeking (#30), sequential reply streaming (#31) and recovery after unmuting. Both builds, 21 root scripts, the native host suite and 15 isolated Edge checks passed. The live report did not identify every profile, build or voice tested.
 - Open: a failed sentence on the local server path can still advance unheard ([#10](https://github.com/sriharshaguthikonda/Tampermonkey/issues/10)); the muted-tab stop covers browser voices.
 - Open: parity gaps. The extension's `queueFromIndex` lacks the userscript's stream cap, and the 3x allowance for David and James exists only in the extension.
 - Open: a faster local backend, items 1 to 3 in decision 0002.
