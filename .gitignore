@@ -3,6 +3,7 @@ node_modules/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+dist/
 
 # Editor directories and files
 .idea/
@@ -34,3 +35,16 @@ logs
 .Trashes
 ehthumbs.db
 Thumbs.db
+
+# PLAB feedback files (sensitive medical training content)
+*PLAB*
+*Feedback*
+*Think deeper*
+*.html
+
+# raw DOM captures are secrets (session tokens, user identity) - never commit
+captures/raw/
+
+# sanitized oracle fixtures are an exception to the blanket *.html ignore above
+!fixtures/**/*.html
+/native-host/bin/
