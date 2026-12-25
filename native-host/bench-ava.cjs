@@ -3,12 +3,13 @@
 // faster, how long are punctuation pauses, and how much idle time sits between
 // queued utterances? Read-only: disposable headless Edge, neutral text, loopback page.
 //   node native-host/bench-ava.cjs [--rates 1,1.5,2,2.5,3,4] [--long-rates 2,3] [--pairs 3] [--voice SUBSTRING] [--out FILE]
+//   node native-host/bench-ava.cjs --report FILE  (re-check a saved run from its events, no browser; prints the same tables, writes nothing)
 // Set PLAYWRIGHT_PATH to a local playwright package if it is not installed here.
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
-const { chromium } = require(process.env.PLAYWRIGHT_PATH || 'playwright');
+const { chromium } = process.argv.includes('--report') ? {} : require(process.env.PLAYWRIGHT_PATH || 'playwright');
 const argv = process.argv.slice(2);
 function arg(name, dflt) {
     const i = argv.indexOf('--' + name);
@@ -19,6 +20,13 @@ const RATES = String(arg('rates', '1,1.5,2,2.5,3,4')).split(',').map(Number);
 const LONG_RATES = String(arg('long-rates', '2,3')).split(',').map(Number);
 const PAIRS = Number(arg('pairs', 3));
 const VOICE_SUB = arg('voice', '');
+const REPORT_AT = argv.indexOf('--report');
+const REPORT_FILE = REPORT_AT === -1 ? null : argv[REPORT_AT + 1];
+let REPORT = null;
+if (REPORT_AT !== -1) {
+    try { REPORT = JSON.parse(fs.readFileSync(REPORT_FILE || '', 'utf8')); }
+    catch (e) { console.error('REPORT cannot read ' + REPORT_FILE + ': ' + e.message); process.exit(2); }
+}
 const STAMP = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
 const OUT = path.resolve(arg('out', path.join('docs', 'Research', 'tts-speed-ava', 'ava-bench-' + STAMP + '.json')));
 fs.mkdirSync(path.dirname(OUT), { recursive: true });
@@ -58,7 +66,69 @@ function record(tr, passage, rate) {
         words: tr.words, boundaries: tr.boundaries || [], errors: tr.errors || [], utterances: tr.utterances || null };
 }
 
+function report(trials, rates, longRates) {
+    const valid = label => trials.filter(t => t.passage === label && t.valid);
+    const at = (label, rate) => valid(label).filter(t => t.rate === rate);
+    const stat = (rows, key) => ({ med: med(rows.map(t => t[key])), min: rows.length ? Math.min(...rows.map(t => t[key])) : null,
+        max: rows.length ? Math.max(...rows.map(t => t[key])) : null });
+    console.log('');
+    console.log('| passage | rate | valid/total | median start-to-end ms | min | max | median dispatch-to-start | median first-to-last word |');
+    console.log('|---|---|---|---|---|---|---|---|');
+    const summary = {};
+    for (const [label, rs] of [['S', rates], ['L', [...longRates, 1]]]) for (const rate of rs) {
+        const rows = at(label, rate), all = trials.filter(t => t.passage === label && t.rate === rate);
+        const se = stat(rows, 'startToEnd');
+        summary[label + '@' + rate] = { valid: rows.length, total: all.length, ...se,
+            dispatchToStart: med(rows.map(t => t.dispatchToStart)), firstToLastWord: med(rows.map(t => t.firstToLastWord)) };
+        console.log('| ' + label + ' | ' + rate + ' | ' + rows.length + '/' + all.length + ' | ' + show(se.med) + ' | ' + show(se.min) +
+            ' | ' + show(se.max) + ' | ' + show(summary[label + '@' + rate].dispatchToStart) + ' | ' + show(summary[label + '@' + rate].firstToLastWord) + ' |');
+    }
+    for (const label of ['S', 'L']) {
+        const base = med(at(label, 1).map(t => t.startToEnd)), two = med(at(label, 2).map(t => t.startToEnd));
+        for (const rate of new Set(trials.filter(t => t.passage === label && t.valid).map(t => t.rate))) {
+            const m = med(at(label, rate).map(t => t.startToEnd));
+            if (base && m) console.log(label + ' rate ' + rate + ': effective speed ' + r2(base / m) + 'x, gain over 2x ' + r2(two / m - 1));
+        }
+    }
+    const p = med(valid('P').map(t => t.startToEnd)), q = med(valid('Q').map(t => t.startToEnd));
+    if (p != null && q != null) {
+        console.log('PAUSE P (2 commas) ' + r2(p) + ' ms vs Q (none) ' + r2(q) + ' ms: ' + r2(p - q) + ' ms, ' + r2((p - q) / p * 100) + '% of P');
+    }
+    const comma = [], plain = [];
+    for (const t of valid('P')) for (let i = 1; i < t.boundaries.length; i++) {
+        const a = t.boundaries[i - 1];
+        (P[a.charIndex + a.charLength] === ',' ? comma : plain).push(t.boundaries[i].t - a.t);
+    }
+    console.log('PAUSE word gap after a comma: median ' + show(med(comma)) + ' ms (n=' + comma.length + ') vs ' + show(med(plain)) + ' ms elsewhere (n=' + plain.length + ')');
+    const single = med(valid('L').filter(t => t.rate === 2).map(t => t.startToEnd));
+    for (const t of valid('T')) {
+        const gaps = t.utterances.slice(1).map((s, i) => s.start - t.utterances[i].end), sum = gaps.reduce((a, b) => a + b, 0);
+        const total = t.dispatchToEnd;
+        console.log('BETWEEN-UTTERANCES gaps ' + gaps.map(r2).join(', ') + ' | sum ' + r2(sum) + ' of ' + r2(total) + ' ms | single L at 2x ' +
+            show(single) + ' | optimistic factor ' + (total > sum ? r2(total / (total - sum)) : '-') + 'x');
+    }
+    const invalid = trials.filter(t => !t.valid);
+    console.log('INVALID ' + invalid.length);
+    for (const t of invalid) console.log('  ' + t.passage + ' rate=' + t.rate + ': ' + t.invalidReason);
+    return summary;
+}
+
 (async () => {
+    if (REPORT) {
+        const env = REPORT.environment || {}, saved = env.passages || {};
+        console.log('REPORT ' + REPORT_FILE + ' saved ' + env.date + ' voice ' + (env.voice || {}).name);
+        const trials = (REPORT.trials || []).map(tr => {
+            const multi = tr.passage === 'T', text = multi ? saved.L : saved[tr.passage];
+            const v = { words: tr.boundaries.length, boundaries: tr.boundaries, errors: tr.errors || [],
+                tStart: typeof tr.startToEnd === 'number' ? 1 : undefined, tEnd: typeof tr.startToEnd === 'number' ? 1 + tr.startToEnd : undefined };
+            const reason = tr.errors && tr.errors.length ? 'error-event:' + (tr.errors[0].error || 'unknown')
+                : (multi && tr.utterances && tr.utterances.some(s => s.start == null || s.end == null)) ? 'missing-utterance-event'
+                : validate(v, text, multi);
+            return { ...tr, words: v.words, valid: reason == null, invalidReason: reason };
+        });
+        report(trials, env.rates || RATES, env.longRates || LONG_RATES);
+        return;
+    }
     const server = http.createServer((req, res) => { res.writeHead(200, {'Content-Type': 'text/html'}); res.end(PAGE); });
     await new Promise(r => server.listen(0, '127.0.0.1', r));
     const url = 'http://127.0.0.1:' + server.address().port + '/';
@@ -195,49 +265,8 @@ function record(tr, passage, rate) {
         await browser.close();
         await new Promise(r => server.close(r));
     }
-    const valid = label => trials.filter(t => t.passage === label && t.valid);
-    const at = (label, rate) => valid(label).filter(t => t.rate === rate);
-    const stat = (rows, key) => ({ med: med(rows.map(t => t[key])), min: rows.length ? Math.min(...rows.map(t => t[key])) : null,
-        max: rows.length ? Math.max(...rows.map(t => t[key])) : null });
-    console.log('');
-    console.log('| passage | rate | valid/total | median start-to-end ms | min | max | median dispatch-to-start | median first-to-last word |');
-    console.log('|---|---|---|---|---|---|---|---|');
-    const summary = {};
-    for (const [label, rates] of [['S', RATES], ['L', [...LONG_RATES, 1]]]) for (const rate of rates) {
-        const rows = at(label, rate), all = trials.filter(t => t.passage === label && t.rate === rate);
-        const se = stat(rows, 'startToEnd');
-        summary[label + '@' + rate] = { valid: rows.length, total: all.length, ...se,
-            dispatchToStart: med(rows.map(t => t.dispatchToStart)), firstToLastWord: med(rows.map(t => t.firstToLastWord)) };
-        console.log('| ' + label + ' | ' + rate + ' | ' + rows.length + '/' + all.length + ' | ' + show(se.med) + ' | ' + show(se.min) +
-            ' | ' + show(se.max) + ' | ' + show(summary[label + '@' + rate].dispatchToStart) + ' | ' + show(summary[label + '@' + rate].firstToLastWord) + ' |');
-    }
-    for (const label of ['S', 'L']) {
-        const base = med(at(label, 1).map(t => t.startToEnd)), two = med(at(label, 2).map(t => t.startToEnd));
-        for (const rate of new Set(trials.filter(t => t.passage === label && t.valid).map(t => t.rate))) {
-            const m = med(at(label, rate).map(t => t.startToEnd));
-            if (base && m) console.log(label + ' rate ' + rate + ': effective speed ' + r2(base / m) + 'x, gain over 2x ' + r2(two / m - 1));
-        }
-    }
-    const p = med(valid('P').map(t => t.startToEnd)), q = med(valid('Q').map(t => t.startToEnd));
-    if (p != null && q != null) {
-        console.log('PAUSE P (2 commas) ' + r2(p) + ' ms vs Q (none) ' + r2(q) + ' ms: ' + r2(p - q) + ' ms, ' + r2((p - q) / p * 100) + '% of P');
-    }
-    const comma = [], plain = [];
-    for (const t of valid('P')) for (let i = 1; i < t.boundaries.length; i++) {
-        const a = t.boundaries[i - 1];
-        (P[a.charIndex + a.charLength] === ',' ? comma : plain).push(t.boundaries[i].t - a.t);
-    }
-    console.log('PAUSE word gap after a comma: median ' + show(med(comma)) + ' ms (n=' + comma.length + ') vs ' + show(med(plain)) + ' ms elsewhere (n=' + plain.length + ')');
-    const single = med(valid('L').filter(t => t.rate === 2).map(t => t.startToEnd));
-    for (const t of valid('T')) {
-        const gaps = t.utterances.slice(1).map((s, i) => s.start - t.utterances[i].end), sum = gaps.reduce((a, b) => a + b, 0);
-        const total = t.dispatchToEnd;
-        console.log('BETWEEN-UTTERANCES gaps ' + gaps.map(r2).join(', ') + ' | sum ' + r2(sum) + ' of ' + r2(total) + ' ms | single L at 2x ' +
-            show(single) + ' | optimistic factor ' + (total > sum ? r2(total / (total - sum)) : '-') + 'x');
-    }
-    const invalid = trials.filter(t => !t.valid);
-    console.log('INVALID ' + invalid.length);
-    for (const t of invalid) console.log('  ' + t.passage + ' rate=' + t.rate + ': ' + t.invalidReason);
+      const summary = report(trials, RATES, LONG_RATES);
+      const at = (label, rate) => trials.filter(t => t.passage === label && t.valid && t.rate === rate);
     fs.writeFileSync(OUT, JSON.stringify({ environment: { edgeVersion, platform: process.platform + ' ' + process.arch,
         date: new Date().toISOString(), voice, rates: RATES, longRates: LONG_RATES, pairs: PAIRS, passages: { S, L, P, Q, T: T_SENTS } }, trials, summary }, null, 2));
     console.log('OUT ' + OUT);
