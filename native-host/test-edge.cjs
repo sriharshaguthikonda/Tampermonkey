@@ -182,10 +182,10 @@ async function overlayModes(a) {
     console.log('PASS overlay modes, reload, keyboard, four-second timeout, narrow viewport and scoped reset');
 }
 
-// Real content scripts and host with deterministic streaming markup and speech callbacks.
-async function streamedReply(a,server=false) {
+// A synthetic ChatGPT page with real content scripts and deterministic speech callbacks.
+async function streamFixture(a,server=false) {
     const page=await a.context.newPage();
-    const url='https://chatgpt.com/c/tts-stream-fixture'+(server?'-server':'');
+    const url='https://chatgpt.com/c/tts-stream-fixture-'+(streamFixture.count=(streamFixture.count||0)+1);
     const html=fs.readFileSync(path.join(__dirname,'../fixtures/chatgpt.com/2026-09-21-composing/conversation.html'),'utf8');
     await page.route('**/*',route=>route.request().url()===url ?
         route.fulfill({contentType:'text/html',body:'<!doctype html><title>Stream fixture</title><main>'+html+'</main>'}) : route.abort());
@@ -211,8 +211,13 @@ async function streamedReply(a,server=false) {
                 }
                 r.testPcmBytes=0;
                 r.testAudio=[];
+                r.testRequests=0;
+                r.testMuted=false;
+                // A muted tab ends an utterance normally without starting it.
                 r.speechSynthesis={speaking:false,pending:false,getVoices:()=>[],
                     speak(u) {
+                        r.testRequests++;
+                        if (r.testMuted) {setTimeout(()=>u.onend?.(),0);return;}
                         if (this.speaking || action==='server') throw Error('overlap');
                         this.current=u; this.speaking=true;
                         r.testAudio.push(u.text); u.onstart?.();
@@ -225,9 +230,12 @@ async function streamedReply(a,server=false) {
             }
             if (action==='follow' || action==='noloop') {
                 r.CONFIG.LOOP_ON_END=action==='follow';
-                if (action==='follow') {r.testAudio=[];r.testPcmBytes=96000;}
+                if (action==='follow') {r.testAudio=[];r.testRequests=0;r.testPcmBytes=96000;}
             }
-            return {log:r.testAudio,active:!!r.channel.grant,when:r.channel.when,
+            if (action==='mute') r.testMuted=true;
+            if (action==='unmute') r.testMuted=false;
+            if (action==='play') r.startReadingFromTop();
+            return {log:r.testAudio,active:!!r.channel.grant,when:r.channel.when,requests:r.testRequests,
                 pending:!!r.channel.pending,partial:!!r.channel.pending?.earlyId,status:r.getAuditState(),
                 auto:r.CONFIG.AUTO_READ_NEW_MESSAGES,loop:r.CONFIG.LOOP_ON_END,
                 cursor:r.replyStream?{index:r.replyStream.cursor.index,start:r.replyStream.cursor.start}:null};
@@ -244,6 +252,12 @@ async function streamedReply(a,server=false) {
         }
         throw Error('Stream fixture timed out '+JSON.stringify(state));
     }
+    return {page,read,until};
+}
+
+// Real content scripts and host with deterministic streaming markup and speech callbacks.
+async function streamedReply(a,server=false) {
+    const {page,read,until}=await streamFixture(a,server);
     await until(()=>true);
     await read(server?'server':'setup');
     await page.locator('[data-oracle="composer"]').press('Enter');
@@ -331,6 +345,40 @@ async function streamedReply(a,server=false) {
     await delay(1300);
     assert.deepEqual((await read()).log,['Follow one','Follow one','Follow three','Next.','And a fra']);
     console.log('PASS same-tab A -> B -> C, identical replies, early handoff while generating, node replacement and no extra loops',server?'(Web Audio)':'(browser)');
+    await page.close();
+}
+
+// Chromium ends every utterance normally, without a start, in a tab the user muted.
+async function mutedTab(a) {
+    const {page,read,until}=await streamFixture(a);
+    await until(()=>true);
+    await read('setup');
+    await page.locator('[data-oracle="composer"]').press('Enter');
+    await page.locator('[data-oracle="composerForm"]').evaluate(form=>{
+        const b=document.createElement('button');
+        b.type='button'; b.id='fixture-muted-generating';
+        b.setAttribute('aria-label','Stop'); form.append(b);
+    });
+    await read('mute');
+    await page.evaluate(()=>document.querySelector('main').insertAdjacentHTML('beforeend',
+        '<article data-turn-key="mute-a"><div data-content-search-unit-key="mute-a:0:user">Q</div>'+
+        '<div data-content-search-unit-key="mute-a:2:assistant"><div data-markdown-text-style="assistant-message">'+
+        '<p>Muted one. Muted two.</p></div></div></article>'));
+    assert.equal((await until(s=>s.requests===1)).log.length,0);
+    const stopped=await until(s=>!s.active);
+    assert.equal(stopped.requests,1,'the sentence that never started is not advanced past');
+    assert.match(await page.locator('#tts-notification-popup').innerText(),/muted/i);
+    await delay(600);
+    assert.equal((await read()).requests,1,'a muted tab is not retried');
+    await page.locator('#fixture-muted-generating').evaluate(b=>b.remove());
+    await read('unmute');
+    await read('play');
+    assert.equal((await until(s=>s.log.length===1)).log[0],'Muted one.'); // resumes as a stream
+    await read('end');
+    assert.equal((await until(s=>s.log.length===2)).log[1],'Muted two');
+    await read('end');
+    await until(s=>!s.active);
+    console.log('PASS a muted tab stops at the unheard sentence, says why and reads it after unmute');
     await page.close();
 }
 
@@ -446,12 +494,14 @@ async function main() {
     if (process.env.TTS_WORKER_TEST==='only') return serviceWorkerRestart(a,b);
     if (process.env.TTS_STREAM_ONLY) {
         await streamedReply(a);
+        await mutedTab(a);
         return await streamedReply(a,true);
     }
     await overlayModes(a);
     if (process.env.TTS_OVERLAY_ONLY) return;
     await completion(a,b);
     await streamedReply(a);
+    await mutedTab(a);
     await streamedReply(a,true);
     const x=await fixture(a,'Alpha'), y=await fixture(b,'Beta');
     assert.notEqual((await x.run()).profile,(await y.run()).profile);

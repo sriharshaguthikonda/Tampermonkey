@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         *** ChatGPT Universal TTS Reader with Precision Navigation & Highlighting (Ignore Content Root)
 // @namespace    http://tampermonkey.net/
-// @version      3.25
+// @version      3.26
 // @description  TTS reader skips designated UI elements under #content-root
 // @author       Your Name (updated by AI)
 // @run-at       document-start
@@ -4711,12 +4711,19 @@
 
             if (this.replyStream?.index === index) textToSpeak = this.replyStream.piece.text;
             const utterance = this.createUtterance(textToSpeak, para.speakerEmoji);
+            utterance.__tmxStarted = false;
 
-            utterance.onstart = () => this.onUtteranceStart(index, startCharOffset);
+            utterance.onstart = () => {
+                utterance.__tmxStarted = true;
+                this.onUtteranceStart(index, startCharOffset);
+            };
             if (this.CONFIG.WORD_HIGHLIGHT_ENABLED) {
                 utterance.onboundary = (event) => this.highlightWordByCharIndex((event.charIndex || 0) + startCharOffset);
             }
-            utterance.onend = () => this.onUtteranceEnd(index);
+            utterance.onend = () => {
+                if (utterance.__tmxStarted === false) return this.onUtteranceEndedUnstarted(index);
+                this.onUtteranceEnd(index);
+            };
             utterance.onerror = (e) => this.onUtteranceError(index, e);
 
             this.queuedParagraphs.add(index);
@@ -4770,6 +4777,14 @@
             if (this.continuousReadingActive) {
                 this.fillLookaheadWindow(index);
             }
+        },
+
+        // Chromium reports a normal end, with no start and no word, for every
+        // utterance in a tab the user muted. Advancing would skip it unheard.
+        onUtteranceEndedUnstarted(index) {
+            if (!this.continuousReadingActive) return;
+            this.stopTTS(false);
+            this.showNotification('Speech did not start. If this tab is muted, unmute it and play again.');
         },
 
         onUtteranceEnd(index) {

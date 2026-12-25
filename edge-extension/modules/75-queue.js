@@ -59,8 +59,12 @@
             utterance.volume = this.getSpeechVolume();
             utterance.__tmxStartOffset = startOffset;
             utterance.__tmxSessionId = this.playbackSessionId;
+            utterance.__tmxStarted = false;
 
-            utterance.onstart = () => this.onUtteranceStart(index, utterance);
+            utterance.onstart = () => {
+                utterance.__tmxStarted = true;
+                this.onUtteranceStart(index, utterance);
+            };
             if (this.CONFIG.WORD_HIGHLIGHT_ENABLED || this.coordinated?.()) {
                 utterance.onboundary = (event) => {
                     if (this.isStaleUtterance(utterance)) return;
@@ -180,6 +184,7 @@
                 });
                 return;
             }
+            if (utterance && utterance.__tmxStarted === false) return this.onUtteranceEndedUnstarted(index, utterance);
             this.channel?.audio('end','browser');
             this.ttsActive = false;
             this.currentUtteranceStartOffset = 0;
@@ -237,6 +242,21 @@
                 const nextIndex = refreshedIndex + 1;
                 this.enqueueParagraph(nextIndex);
             }
+        },
+
+        // Chromium reports a normal end, with no start and no word, for every
+        // utterance in a tab the user muted. Advancing would skip it unheard.
+        onUtteranceEndedUnstarted(index, utterance) {
+            this.logPlaybackGuardEvent('utterance-ended-unstarted', {
+                phase: 'queued.onend',
+                index,
+                voiceName: utterance.voice ? utterance.voice.name : null
+            });
+            if (!this.continuousReadingActive) return;
+            const position = {paragraphIndex:index, startCharIndex:Math.max(0, Number(utterance.__tmxStartOffset) || 0)};
+            if (this.coordinated?.()) this.channel.halt(false, position);
+            else this.stopTTS(false);
+            this.showNotification('Speech did not start. If this tab is muted, unmute it and play again.');
         },
 
         onUtteranceError(index, error, utterance = null) {
