@@ -58,6 +58,28 @@ heard.onend();
 assert.equal(events.filter(e=>e==='advance').length,1);
 assert.equal(events.includes('utterance-ended-unstarted'),false);
 
+// In shared mode the channel receives the unheard sentence as the place to resume.
+events.length = 0;
+reader.continuousReadingActive = true;
+reader.coordinated = () => true;
+const halts = [];
+reader.channel = {allowed(){return true;},halt(natural,position){halts.push({natural,position:{...position}});}};
+reader.queuedStartOffsets.set(0,3);
+reader.enqueueParagraph(0);
+const shared = queued[queued.length-1];
+assert.equal(shared.__tmxStartOffset,3);
+shared.onend();
+assert.deepEqual(halts,[{natural:false, position:{paragraphIndex:0, startCharIndex:3}}]);
+assert.equal(events.some(e=>e.startsWith('stop:')),false);
+assert.equal(events.filter(e=>e.startsWith('note:')).length,1);
+assert.equal(events.includes('advance'),false);
+reader.continuousReadingActive = false;
+reader.onUtteranceEndedUnstarted(2,{__tmxStartOffset:5});
+assert.equal(halts.length,1); // an inactive reader saves nothing
+assert.equal(events.filter(e=>e.startsWith('note:')).length,1);
+reader.coordinated = () => false;
+delete reader.channel;
+
 // Userscript parity: its wiring refuses to advance and stops with the same notice.
 const script = fs.readFileSync('Tampermonkey_scripts/ChatGPT Universal TTS Reader with Precision Navigation & Highlighting.js','utf8');
 const from = script.indexOf('        onUtteranceEndedUnstarted(index) {');
@@ -68,4 +90,4 @@ const seen = [];
 handler.call({continuousReadingActive:true,stopTTS(notify){seen.push('stop:'+notify);},showNotification(m){seen.push('note:'+m);}},0);
 assert.deepEqual(seen,['stop:false','note:Speech did not start. If this tab is muted, unmute it and play again.']);
 assert.ok(script.includes('if (utterance.__tmxStarted === false) return this.onUtteranceEndedUnstarted(index);'));
-console.log('PASS an utterance that ends without starting stops reading on both platforms and a started one still advances');
+console.log('PASS an utterance that ends without starting stops reading on both platforms and a started one still advances, including shared mode');
