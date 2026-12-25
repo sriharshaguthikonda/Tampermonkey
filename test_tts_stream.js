@@ -14,6 +14,34 @@ function cursorSource(source) {
     return source.slice(source.indexOf('        nextStreamSlice('),source.indexOf('        isReplyStreaming()'));
 }
 assert.equal(cursorSource(script).replace(/\r/g,''),cursorSource(moduleSource).replace(/\r/g,''));
+// The rest of the stream logic matches too, apart from the extension's shared-queue blocks.
+function methodSource(source, name) {
+    const lines = source.replace(/\r/g,'').split('\n');
+    const at = lines.findIndex(line => line.startsWith(`        ${name}(`));
+    if (at < 0) return null;
+    return lines.slice(at,lines.indexOf('        },',at+1)+1).join('\n');
+}
+function withoutCoordination(text) {
+    const lines = text.split('\n');
+    const kept = [];
+    for (let i = 0; i < lines.length; i++) {
+        if (/^\s*if \(this\.coordinated\?\.\(\)\) \{\s*$/.test(lines[i])) {
+            let depth = 1;
+            while (depth > 0 && i+1 < lines.length) {
+                i++;
+                for (const ch of lines[i]) { if (ch === '{') depth++; else if (ch === '}') depth--; }
+            }
+            continue;
+        }
+        kept.push(lines[i]);
+    }
+    return kept.join('\n');
+}
+for (const name of ['streamSourceText','nextStreamSlice','streamStart','beginReplyStream','clearReplyStream','advanceReplyStream']) {
+    const a = methodSource(script,name), b = methodSource(moduleSource,name);
+    assert.ok(a && b,`${name} exists on both platforms`);
+    assert.equal(withoutCoordination(a),withoutCoordination(b),`${name} parity`);
+}
 const slice = (text,start=0,final=false) => reader.nextStreamSlice([{text}],{index:0,start},final);
 const growing = 'Hello world. More text here. Next bit';
 assert.deepEqual({...slice(growing)},{index:0,start:0,end:12,text:'Hello world.'});
@@ -60,6 +88,10 @@ assert.deepEqual({...reader.nextStreamSlice([{text:'Follow three.'}],{index:0,st
 assert.deepEqual({...reader.nextStreamSlice([{text:'Next.',cleanedText:'Different.'}],{index:0,start:0},false)},
     {index:0,start:0,end:5,text:'Next.'});
 assert.equal(reader.nextStreamSlice([{text:'Follow three',cleanedText:'Different.'}],{index:0,start:0},false),null);
+assert.deepEqual({...gapSlice('Wait. "Hello there."',5)},{index:0,start:7,end:20,text:'Hello there."'}); // an opening quote is skipped like other punctuation
+assert.equal(gapSlice('Hi.',2),null); // only the terminator lies past the trimmed text
+assert.deepEqual({...gapSlice('Follow one. Follow three. Next.',25)},{index:0,start:26,end:31,text:'Next'}); // an offset saved at the end of the trimmed text still finds the next sentence
+assert.deepEqual({...gapSlice('Wait. ... what happened?',5)},{index:0,start:10,end:24,text:'what happened'});
 
 const node = {isConnected:true,textContent:'First. Grow',querySelector:()=>null};
 const spoken = [];
@@ -136,4 +168,18 @@ gapNode.textContent = 'Follow threeNext. More.'; // the consumed period was remo
 reader.advanceReplyStream();
 assert.equal(reader.replyStream,null); // the saved offset would drop a letter
 assert.deepEqual(gapSpoken,['Follow three','Next','And a fra','Follow three','Follow three']);
-console.log('PASS streaming cursor, gap-trimmed sentence ends, userscript parity, stale callbacks, rewrite and navigation');
+
+// The paragraph that holds the cursor can vanish from a redraw.
+let gone = false;
+Object.assign(reader,{refreshParagraphsIfNeeded(){this.paragraphsList = gone ? [] : gapParagraphs();}});
+gapNode.textContent = 'Follow three.';
+reader.isReplyStreaming = ()=>true;
+reader.continuousReadingActive = true;
+reader.beginReplyStream(gapNode,{paragraphIndex:0,startCharIndex:0});
+reader.finishReplySlice();
+gapNode.textContent = 'Follow three. Next.';
+gone = true;
+reader.advanceReplyStream();
+assert.equal(reader.replyStream,null); // the paragraph is gone, so the stream stops
+assert.deepEqual(gapSpoken,['Follow three','Next','And a fra','Follow three','Follow three','Follow three']);
+console.log('PASS streaming cursor, gap-trimmed sentence ends, userscript parity, stale callbacks, rewrite and navigation, a vanished paragraph');
