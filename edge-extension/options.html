@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ChatGPT TTS Reader Settings</title>
+    <link rel="stylesheet" href="options.css" />
+</head>
+<body>
+    <main class="page">
+        <header class="page-header">
+            <h1>ChatGPT TTS Reader</h1>
+            <p>Extension settings</p>
+        </header>
+
+        <section class="card">
+            <h2>Settings Profile</h2>
+            <div class="field">
+                <label for="settingsProfile">Apply/edit profile</label>
+                <select id="settingsProfile">
+                    <option value="chatgpt">ChatGPT websites</option>
+                    <option value="local">Localhost pages</option>
+                    <option value="file">Local files only</option>
+                </select>
+            </div>
+            <p class="note">Changes are saved per profile automatically.</p>
+        </section>
+
+        <section class="card">
+            <h2>Playback</h2>
+            <div class="field">
+                <label for="speechRate">Speech rate</label>
+                <div class="range-row">
+                    <input id="speechRate" type="range" min="0.5" max="5" step="0.1" />
+                    <span id="speechRateValue" class="value-pill">5.0x</span>
+                </div>
+            </div>
+            <div class="field">
+                <label for="voiceUri">Voice</label>
+                <select id="voiceUri">
+                    <option value="">Auto voice</option>
+                </select>
+            </div>
+            <div class="field field-block">
+                <label>Emoji voice rules</label>
+                <div id="emojiVoiceMappings" class="emoji-voice-list"></div>
+                <button id="addEmojiVoiceMapping" type="button" class="button secondary emoji-voice-add">Add emoji rule</button>
+                <p class="note">Matches a leading emoji like 👨‍⚕️ or 🧑. These rules use browser voices only; server voice mode still uses the global server voice.</p>
+            </div>
+            <div class="field toggle">
+                <label for="wordHighlight">🖍️ Word highlight</label>
+                <input id="wordHighlight" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="gapTrim">✂️ Gap trim</label>
+                <input id="gapTrim" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="lowGapMode">⚡ Low-gap mode</label>
+                <input id="lowGapMode" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="serverPrecacheMode">🛰️ Server precache</label>
+                <input id="serverPrecacheMode" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="volumeBoostEnabled">🔊 Volume boost</label>
+                <input id="volumeBoostEnabled" type="checkbox" />
+            </div>
+            <div class="field">
+                <label for="volumeBoostLevel">Volume boost level</label>
+                <div class="range-row">
+                    <input id="volumeBoostLevel" type="range" min="0.1" max="2" step="0.1" />
+                    <span id="volumeBoostLevelValue" class="value-pill">1.3x</span>
+                </div>
+            </div>
+        </section>
+
+        <section class="card">
+            <h2>Server Text Pre-processing</h2>
+            <div class="field toggle">
+                <label for="serverTextNormalizationEnabled">🧹 Normalize text before server TTS</label>
+                <input id="serverTextNormalizationEnabled" type="checkbox" />
+            </div>
+            <div class="field">
+                <label for="serverQuotePolicy">❝ Quote handling</label>
+                <select id="serverQuotePolicy">
+                    <option value="strip">Strip quote marks</option>
+                    <option value="normalize">Normalize quote marks</option>
+                    <option value="keep">Keep quote marks as-is</option>
+                </select>
+            </div>
+            <div class="field toggle">
+                <label for="serverNormalizePunctuation">🧠 Normalize punctuation/dashes</label>
+                <input id="serverNormalizePunctuation" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="serverNormalizeWhitespace">↔️ Normalize whitespace</label>
+                <input id="serverNormalizeWhitespace" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="serverRemoveCitationMarkers">🧾 Remove citation markers ([1], (ref 2))</label>
+                <input id="serverRemoveCitationMarkers" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="serverRemoveMarkdownMarkers">🧷 Remove markdown artifacts (*, _, `)</label>
+                <input id="serverRemoveMarkdownMarkers" type="checkbox" />
+            </div>
+            <div class="field">
+                <label for="serverCustomRemovalMode">🧩 Custom removal mode</label>
+                <select id="serverCustomRemovalMode">
+                    <option value="exact">Exact phrases only</option>
+                    <option value="regex">Regex only</option>
+                    <option value="both">Exact + regex</option>
+                </select>
+            </div>
+            <div class="field field-block">
+                <label for="serverCustomExactRemovals">Exact phrases to remove (one per line)</label>
+                <textarea id="serverCustomExactRemovals" rows="4" placeholder="e.g. you said&#10;the"></textarea>
+            </div>
+            <div class="field field-block">
+                <label for="serverCustomRegexRemovals">Regex patterns to remove (one per line)</label>
+                <textarea id="serverCustomRegexRemovals" rows="4" placeholder="e.g. /\\[[0-9]+\\]/g&#10;source\\s*:\\s*\\S+"></textarea>
+            </div>
+            <p class="note">These rules are saved per profile (ChatGPT / localhost / file pages).</p>
+        </section>
+
+        <section class="card">
+            <h2>Behavior</h2>
+            <div class="field toggle">
+                <label for="autoRead">🤖 Auto-read new messages</label>
+                <input id="autoRead" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="readUserMessages">👤 Read user messages</label>
+                <input id="readUserMessages" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="readReferences">🔗 Read references/citations</label>
+                <input id="readReferences" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="chatgptTextStyling">🎨 ChatGPT emphasis styling (em/strong)</label>
+                <input id="chatgptTextStyling" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="loopOnEnd">🔁 Loop to top</label>
+                <input id="loopOnEnd" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="autoReadLoopCurrentMessage">🔂 Auto-read loops current message only</label>
+                <input id="autoReadLoopCurrentMessage" type="checkbox" />
+            </div>
+            <div class="field">
+                <label for="autoReadStartSkipAmount">Auto-read start skip count</label>
+                <input id="autoReadStartSkipAmount" type="number" min="0" step="1" />
+            </div>
+            <div class="field">
+                <label for="autoReadStartSkipUnit">Auto-read start skip unit</label>
+                <select id="autoReadStartSkipUnit">
+                    <option value="character">Characters</option>
+                    <option value="grapheme">Graphemes</option>
+                    <option value="word">Words</option>
+                    <option value="sentence">Sentences</option>
+                </select>
+            </div>
+            <div class="field toggle">
+                <label for="applyStartSkipToNavigationStarts">Apply start skip to arrow/double-click starts</label>
+                <input id="applyStartSkipToNavigationStarts" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="autoScrollEnabled">📜 Auto-scroll while reading</label>
+                <input id="autoScrollEnabled" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="idleArrowNavigation">↔️ Arrow nav when idle</label>
+                <input id="idleArrowNavigation" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="promptHistoryNavEnabled">🧭 Ctrl↑↓ prompt history</label>
+                <input id="promptHistoryNavEnabled" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="showPageOverlay">🪟 Show on-page overlay</label>
+                <input id="showPageOverlay" type="checkbox" />
+            </div>
+            <div class="field">
+                <button id="resetOverlayPositionBtn" class="button secondary" type="button">Reset overlay position</button>
+            </div>
+            <div class="field toggle">
+                <label for="showDiagnostics">📊 Diagnostics panel</label>
+                <input id="showDiagnostics" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="debugLogging">🐞 Debug logging (console + diagnostics capture)</label>
+                <input id="debugLogging" type="checkbox" />
+            </div>
+            <div class="field">
+                <button id="exportDiagnosticsBtn" class="button secondary" type="button">Export diagnostics JSON</button>
+            </div>
+            <div class="field">
+                <label for="hiddenTabPolicy">👁️ Hidden tab policy</label>
+                <select id="hiddenTabPolicy">
+                    <option value="never">Never pause</option>
+                    <option value="delay">Pause after delay</option>
+                    <option value="immediate">Pause immediately</option>
+                </select>
+            </div>
+            <div class="field">
+                <label for="autoPauseHiddenDelayMs">⏱️ Hidden pause delay (ms)</label>
+                <input id="autoPauseHiddenDelayMs" type="number" min="0" step="500" />
+            </div>
+            <div class="field toggle">
+                <label for="enterToSendEnabled">⌨️ Enter-to-send (double press)</label>
+                <input id="enterToSendEnabled" type="checkbox" />
+            </div>
+        </section>
+
+        <section class="card">
+            <h2>ChatGPT Productivity</h2>
+            <div class="field toggle">
+                <label for="globalPasteEnabled">📋 Global paste to prompt</label>
+                <input id="globalPasteEnabled" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="regularPasteEnabled">📝 Regular paste mode</label>
+                <input id="regularPasteEnabled" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="regularAutoSend">📤 Auto-send regular paste</label>
+                <input id="regularAutoSend" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="regularAutoSendInInput">📨 Auto-send when pasted in textbox</label>
+                <input id="regularAutoSendInInput" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="niceAutoPasteEnabled">✨ NICE auto-paste mode</label>
+                <input id="niceAutoPasteEnabled" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="niceAutoSend">🚀 Auto-send NICE queries</label>
+                <input id="niceAutoSend" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="copyButtonEnabled">📑 Copy buttons on messages</label>
+                <input id="copyButtonEnabled" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="doubleClickEditEnabled">✏️ Double-click edit messages</label>
+                <input id="doubleClickEditEnabled" type="checkbox" />
+            </div>
+            <div class="field toggle">
+                <label for="autoCloseLimitWarning">⚠️ Auto-close limit warning</label>
+                <input id="autoCloseLimitWarning" type="checkbox" />
+            </div>
+            <div class="field">
+                <label for="limitWarningDelay">Limit warning delay (ms)</label>
+                <input id="limitWarningDelay" type="number" min="100" step="50" />
+            </div>
+        </section>
+
+        <section class="card">
+            <h2>Advanced</h2>
+            <div class="grid">
+                <div class="field">
+                    <label for="queueLookahead">Queue lookahead</label>
+                    <input id="queueLookahead" type="number" min="0" max="10" step="1" />
+                </div>
+                <div class="field">
+                    <label for="navFocusHoldMs">Nav focus hold (ms)</label>
+                    <input id="navFocusHoldMs" type="number" min="0" step="50" />
+                </div>
+                <div class="field">
+                    <label for="navKeyupReadDelayMs">Nav keyup delay (ms)</label>
+                    <input id="navKeyupReadDelayMs" type="number" min="0" step="25" />
+                </div>
+                <div class="field">
+                    <label for="navThrottleMs">Nav throttle (ms)</label>
+                    <input id="navThrottleMs" type="number" min="0" step="5" />
+                </div>
+                <div class="field">
+                    <label for="navArrowJumpSegments">Left/right arrow jump segments</label>
+                    <input id="navArrowJumpSegments" type="number" min="1" max="50" step="1" />
+                </div>
+                <div class="field">
+                    <label for="navCtrlJumpSegments">Ctrl+Arrow jump segments</label>
+                    <input id="navCtrlJumpSegments" type="number" min="1" max="50" step="1" />
+                </div>
+                <div class="field">
+                    <label for="speedStep">Shortcut speed step (x)</label>
+                    <input id="speedStep" type="number" min="0.1" max="1" step="0.1" />
+                </div>
+                <div class="field">
+                    <label for="scrollThrottleMs">Scroll throttle (ms)</label>
+                    <input id="scrollThrottleMs" type="number" min="0" step="10" />
+                </div>
+                <div class="field">
+                    <label for="scrollEdgePadding">Scroll edge padding</label>
+                    <input id="scrollEdgePadding" type="number" min="0" step="5" />
+                </div>
+                <div class="field">
+                    <label for="waitForMoreMs">Wait for more (ms)</label>
+                    <input id="waitForMoreMs" type="number" min="0" step="100" />
+                </div>
+                <div class="field">
+                    <label for="loopWaitMs">Loop wait (ms)</label>
+                    <input id="loopWaitMs" type="number" min="0" step="50" />
+                </div>
+                <div class="field">
+                    <label for="autoReadCooldownMs">Auto-read cooldown (ms)</label>
+                    <input id="autoReadCooldownMs" type="number" min="0" step="50" />
+                </div>
+                <div class="field">
+                    <label for="autoReadStableMs">Auto-read stable (ms)</label>
+                    <input id="autoReadStableMs" type="number" min="0" step="50" />
+                </div>
+                <div class="field">
+                    <label for="autoReadMinParagraphs">Auto-read min paragraphs</label>
+                    <input id="autoReadMinParagraphs" type="number" min="0" step="1" />
+                </div>
+            </div>
+            <p class="note">Advanced changes apply immediately; for UI layout changes, reload the ChatGPT tab.</p>
+        </section>
+
+        <section class="card">
+            <h2>Keyboard Shortcuts</h2>
+            <div class="grid">
+                <div class="field"><label for="hotkeyActivate">Shift + start click mode</label><input id="hotkeyActivate" type="text" /></div>
+                <div class="field"><label for="hotkeyPauseResume">Ctrl+Shift + pause/resume</label><input id="hotkeyPauseResume" type="text" /></div>
+                <div class="field"><label for="hotkeyNavPrev">Previous segment</label><input id="hotkeyNavPrev" type="text" /></div>
+                <div class="field"><label for="hotkeyNavNext">Next segment</label><input id="hotkeyNavNext" type="text" /></div>
+                <div class="field"><label for="hotkeyStop">Stop reading</label><input id="hotkeyStop" type="text" /></div>
+                <div class="field"><label for="hotkeyBoundaryStart">Jump start</label><input id="hotkeyBoundaryStart" type="text" /></div>
+                <div class="field"><label for="hotkeyBoundaryEnd">Jump end</label><input id="hotkeyBoundaryEnd" type="text" /></div>
+                <div class="field"><label for="hotkeySessionPause">Session pause/resume</label><input id="hotkeySessionPause" type="text" /></div>
+                <div class="field"><label for="hotkeySpeedDown">Speed down</label><input id="hotkeySpeedDown" type="text" /></div>
+                <div class="field"><label for="hotkeySpeedUp">Speed up</label><input id="hotkeySpeedUp" type="text" /></div>
+                <div class="field"><label for="hotkeyReplay">Replay segment</label><input id="hotkeyReplay" type="text" /></div>
+                <div class="field"><label for="hotkeyLoopToggle">Toggle loop</label><input id="hotkeyLoopToggle" type="text" /></div>
+                <div class="field"><label for="hotkeyAutoScrollToggle">Toggle auto-scroll</label><input id="hotkeyAutoScrollToggle" type="text" /></div>
+            </div>
+            <p class="note">Use browser `KeyboardEvent.key` names such as `ArrowRight`, `Escape`, `Space`, or `R`. Empty disables that shortcut.</p>
+        </section>
+
+        <section class="actions">
+            <button id="resetBtn" class="button secondary">Reset to defaults</button>
+            <button id="saveBtn" class="button primary">Save changes</button>
+            <button id="exportSettingsBtn" class="button secondary" type="button">Export settings JSON</button>
+            <button id="importSettingsBtn" class="button secondary" type="button">Import settings JSON</button>
+            <input type="file" id="importSettingsFile" accept="application/json,.json" hidden>
+            <p class="note">Import replaces the current profile's values for the keys present in the file.</p>
+        </section>
+    </main>
+
+    <script src="options.js"></script>
+    <script src="panel.js"></script>
+</body>
+</html>
