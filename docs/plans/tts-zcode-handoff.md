@@ -2,6 +2,17 @@
 
 **Start on `enhance-tts-functionality` at or after `774ce10`.** The two immediate jobs are to establish whether **US Microsoft Ava Neural** can actually read faster than 2× and to fix a reproducible third-reply stall. The Ava run plateaued at 2×. The third-reply bug has a failing local test. Keep their commits separate.
 
+**Status 2026-12-25.**
+- Done: afee2b2 finds streamed sentence ends on the cleaned text, so the third reply in one tab no longer waits for generation to end (#31); extension 1.37, userscript 3.25.
+- Done: e49129e stops reading with a notice when a browser-voice utterance ends without starting, as in a muted tab, instead of skipping the reply in silence; extension 1.38, userscript 3.26.
+- Done: Ava speed measured twice in isolated Edge and decided at 2x; caps, voice choice and routing are unchanged. See [decision 0002](../decisions/0002-ava-speed-ceiling.md) and [the evidence](../Research/tts-speed-ava/README.md).
+- Done: independent review of both commits found no code defect; the test gaps it found are closed in 445454e and 80801aa.
+- Not done: the live-profile checks in section 4 for 1.38, a production build and reload, and listening checks.
+- Not done: a failed sentence on the local server path can still advance unheard ([#10](https://github.com/sriharshaguthikonda/Tampermonkey/issues/10)); the muted-tab stop covers browser voices.
+- Not done: no watchdog exists for an utterance that fires neither start nor end. Not observed; untested.
+- Not done: parity gaps. The extension's `queueFromIndex` lacks the userscript's stream cap, and the 3x allowance for David and James exists only in the extension.
+- Not done: a faster local backend, items 1 to 3 in decision 0002.
+
 **First actions.** Preserve the local test and run the [focused check](#5-reproduce-verify-and-ship). Reproduce the Ava timing table in step 1 before testing alternative routes. Leave unrelated local edits untouched.
 
 **Scope.** Preserve voice, rate, playback policy, queue, paused position and existing registrations. Keep the UI frozen except for the already shipped Auto-collapse, Keep collapsed, Keep open and Reset preview controls. The default for a new installation is **short chime and continue reading**. Existing choices win. Do not send private chat text to a service or substitute another voice to get a faster result.

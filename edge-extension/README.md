@@ -19,10 +19,18 @@ An Edge extension that converts ChatGPT conversations into speech with highlight
 
 ## Installation
 
-Version 1.35 coordinates speech across profiles in the same Windows sign-in session.
-When another chat finishes, you hear **one short chime at a sentence break**. Your
-reading continues and the reply stays in the shared list. Change this in
-**Shared reading → Playback & notifications**.
+Version 1.38 coordinates speech across profiles in the same Windows sign-in session,
+and the shared reading settings save on their own. When another chat finishes, you
+hear **one short chime at a sentence break**. Your reading continues and the reply
+stays in the shared list. Change this in **Shared reading → Playback & notifications**.
+
+While a reply is being generated the reader speaks each completed sentence, including
+the third and later replies in one tab. With a browser voice, if speech ends without
+starting, reading stops with a notice: unmute the tab and play again.
+
+Explicitly selected local Microsoft David (US) and Microsoft James (Australia) can be
+set up to 3x. Online natural voices such as Ava speak at most 2x, which is Microsoft's
+limit; see [the Ava speed decision](../docs/decisions/0002-ava-speed-ceiling.md).
 
 ### Prerequisites
 - Microsoft Edge browser (version 88 or later)

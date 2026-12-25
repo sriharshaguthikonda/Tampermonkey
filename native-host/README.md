@@ -12,7 +12,7 @@ The command builds the helper locally using the .NET Framework compiler on 64-bi
 
 ### Choose how to listen
 
-Use **Shared reading → Playback & notifications**. Save once to change the shared settings.
+Use **Shared reading → Playback & notifications**. The shared settings save on their own.
 
 | Playback | When a reply finishes |
 | --- | --- |
@@ -73,3 +73,13 @@ node native-host/test-edge.cjs
 The Edge test uses temporary unpacked extensions, profiles, test-only host registrations and a synthetic ChatGPT page. It removes those registrations on exit. Set `PLAYWRIGHT_PATH` to an existing Playwright package directory if necessary. Omit the voice flag to use a simulated speech device plus real Web Audio. A silent test can verify start, cancellation and completion events. Audible overlap, actual live replies, configured local inference, and coexistence on a separate Windows installation still require listening or deployment checks.
 
 The worker test terminates only the test extension's service worker during playback. Set `TTS_WORKER_TEST` to `only` for this check alone. To include a Chrome cross-browser handoff, set `TTS_CHROME_PATH` to a Chrome for Testing executable that supports unpacked extensions.
+
+### Measure speech speed and speech events
+
+```powershell
+$env:PLAYWRIGHT_PATH = '<existing playwright package directory>'
+node native-host/bench-ava.cjs            # rate sweep, commas, queued sentences; writes docs/Research/tts-speed-ava/ava-bench-<stamp>.json
+node native-host/diag-speech-events.cjs   # one short utterance in eight launch variants; shows start, word and end counts
+```
+
+The benchmark keeps the machine silent. The diagnostic drops that safeguard in two of its eight variants, so run it where a brief sound is acceptable. Online natural voices appear only with the launch recipe built into the two scripts. The results are in [docs/Research/tts-speed-ava/](../docs/Research/tts-speed-ava/README.md) and the decision they support is [0002 — Ava speed ceiling](../docs/decisions/0002-ava-speed-ceiling.md).
