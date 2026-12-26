@@ -32,7 +32,7 @@ public class Message {
     public bool quietEnabled, mute;
     public string op, id, token, profile, doc, title, mode, alert, connection, request;
     public int v, tab, words, paragraph, offset;
-    public bool auto, natural, loop, resume, unstarted, partial, follow;
+    public bool auto, natural, loop, resume, unstarted, failed, partial, follow;
 }
 
 static partial class Hub {
@@ -217,7 +217,7 @@ static partial class Hub {
                     // The original document reconnected without ever seeing a
                     // persisted grant. It may acknowledge silence for itself only.
                     if (m.unstarted && (!known || !s.blocked || m.natural)) return;
-                    var retry = m.unstarted && s.kind=="read" && s.yieldReason==null &&
+                    var retry = m.unstarted && !m.failed && s.kind=="read" && s.yieldReason==null &&
                         s.pendingId==null && !s.paused ? s.active : null;
                     if (!m.unstarted) {
                         s.active.offset=Math.Max(0,m.offset);
@@ -225,6 +225,10 @@ static partial class Hub {
                         s.active.loop=m.loop;
                     }
                     s.blocked=false;
+                    // A failed read keeps its bookmark even if an alert or follow-up
+                    // requested a handoff. Only explicit playback may retry it.
+                    if (m.failed && !m.natural && s.kind=="read" && s.yieldReason!="skip")
+                        s.yieldReason=null;
                     Finish(m.natural);
                     if (retry!=null) retry.again=true;
                     break;

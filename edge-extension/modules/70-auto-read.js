@@ -939,9 +939,9 @@
         },
 
         scheduleServerWordHighlights(sentenceText, sentenceStartOffset, durationMs, offsetMs = 0) {
-            this.clearServerWordHighlightTimers();
+            if (!offsetMs) this.clearServerWordHighlightTimers();
             if (!this.CONFIG.WORD_HIGHLIGHT_ENABLED || !this.wordHighlightActiveForCurrent) return;
-            if (!this.processedParagraph || !Array.isArray(this.processedParagraph.wordSpans) || this.processedParagraph.wordSpans.length === 0) return;
+            if (!this.processedParagraph?.wordSpans?.length && !this.processedParagraph?.wordRanges?.length) return;
             const text = typeof sentenceText === 'string' ? sentenceText : '';
             if (!text.trim()) return;
 
@@ -1369,9 +1369,7 @@
                     paragraphIndex: Number.isInteger(context.paragraphIndex) ? context.paragraphIndex : null,
                     sentenceIndex: Number.isInteger(context.sentenceIndex) ? context.sentenceIndex : null,
                     originalLength: source.length,
-                    normalizedLength: normalized.length,
-                    originalSample: source.slice(0, 120),
-                    normalizedSample: normalized.slice(0, 120)
+                    normalizedLength: normalized.length
                 });
             }
 
@@ -1401,36 +1399,21 @@
         },
 
         getServerSentenceCacheKey(state, sentenceIndex) {
-            return `${state.playbackSessionId}:${state.paragraphIndex}:${sentenceIndex}`;
-        },
-
-        cleanupPreparedServerAudioElements() {
-            if (!this.serverPreparedAudioElements || this.serverPreparedAudioElements.size === 0) return;
-            this.serverPreparedAudioElements.clear();
-        },
-
-        _evictCacheForSession(sessionId) {
-            for (const [key, payload] of this.serverSentenceAudioCache.entries()) {
-                // Key format: `${sessionId}:${paragraphIndex}:${sentenceIndex}` 
-                if (key.startsWith(`${sessionId}:`)) {
-                    if (payload && payload.wavUrl) {
-                        URL.revokeObjectURL(payload.wavUrl);
-                    }
-                    this.serverSentenceAudioCache.delete(key);
-                }
-            }
-            this.serverSentenceAudioInflight.clear();
+            const sentence = state.sentences[sentenceIndex];
+            return JSON.stringify([state.playbackSessionId, state.paragraphIndex, sentenceIndex,
+                sentence.startOffset, sentence.serverText || sentence.text, this.CONFIG.SERVER_BASE_URL,
+                this.getSelectedServerVoiceId(), this.getSafeServerSpeed()]);
         },
 
         clearServerSentenceCache() {
-            // Only revoke URLs, don't wipe entries for the NEXT paragraph
-            // that were prefetched under a valid future session.
-            // Full wipe only happens on stopTTS via _evictCacheForSession.
-            for (const [key, payload] of this.serverSentenceAudioCache.entries()) {
-                if (payload && payload.wavUrl) {
-                    URL.revokeObjectURL(payload.wavUrl);
-                }
+            for (const payload of this.serverSentenceAudioCache.values()) {
+                if (payload?.wavUrl) URL.revokeObjectURL(payload.wavUrl);
             }
+            for (const requestId of this.serverSentenceRequestIds.values()) {
+                this.sendRuntimeMessageAsync({action:'cancelServerTtsRequest', requestId}).catch(() => {});
+            }
+            this.serverSentenceRequestIds.clear();
+            this.serverPreparedAudioElements.clear();
             this.serverSentenceAudioCache.clear();
             this.serverSentenceAudioInflight.clear();
         },
@@ -1464,7 +1447,7 @@
 
         createServerAudioBufferFromPcm(pcmBytes, sampleRate) {
             const context = this.ensureServerAudioGraph();
-            if (!context || !pcmBytes || pcmBytes.length === 0) return null;
+            if (!context || !pcmBytes || pcmBytes.length === 0 || pcmBytes.length % 2) return null;
             const safeSampleRate = Number.isFinite(Number(sampleRate))
                 ? Math.max(8000, Math.round(Number(sampleRate)))
                 : this.CONFIG.SERVER_TTS_SAMPLE_RATE;
@@ -1509,7 +1492,7 @@
             });
             const key = this.getServerSentenceCacheKey(state, sentenceIndex);
             const activeRequestId = this.serverSentenceRequestIds.get(key);
-            if (activeRequestId && activeRequestId !== normalizedRequestId) {
+            if (activeRequestId !== normalizedRequestId || state.playbackSessionId !== this.playbackSessionId) {
                 throw new Error('Stale server request');
             }
             if (!response || response.ok !== true || typeof response.pcmBase64 !== 'string') {
@@ -1542,6 +1525,7 @@
         },
 
         async getOrFetchServerSentenceAudio(state, sentenceIndex) {
+            if (state.playbackSessionId !== this.playbackSessionId) throw new Error('Stale server session');
             const key = this.getServerSentenceCacheKey(state, sentenceIndex);
             if (this.serverSentenceAudioCache.has(key)) {
                 this.logPlaybackGuardEvent('server-cache-hit', {
@@ -1570,8 +1554,12 @@
             });
             const fetchPromise = this.fetchServerSentenceAudio(state, sentenceIndex, requestId)
                 .then((payload) => {
-                    this.serverSentenceAudioInflight.delete(key);
-                    this.serverSentenceRequestIds.delete(key);
+                    if (state.playbackSessionId !== this.playbackSessionId ||
+                        this.serverSentenceRequestIds.get(key) !== requestId ||
+                        key !== this.getServerSentenceCacheKey(state, sentenceIndex)) {
+                        if (payload?.wavUrl) URL.revokeObjectURL(payload.wavUrl);
+                        throw new Error('Stale server request');
+                    }
                     this.serverSentenceAudioCache.set(key, payload);
                     this.logPlaybackGuardEvent('server-fetch-complete', {
                         paragraphIndex: state.paragraphIndex,
@@ -1583,16 +1571,15 @@
                     return payload;
                 })
                 .catch((error) => {
-                    this.serverSentenceAudioInflight.delete(key);
-                    this.serverSentenceRequestIds.delete(key);
                     this.logPlaybackGuardEvent('server-fetch-failed', {
-                        paragraphIndex: state.paragraphIndex,
-                        sentenceIndex,
-                        requestId,
-                        elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
-                        error: String(error && error.message ? error.message : error)
+                        paragraphIndex: state.paragraphIndex, sentenceIndex
                     });
                     throw error;
+                })
+                .finally(() => {
+                    if (this.serverSentenceRequestIds.get(key) !== requestId) return;
+                    this.serverSentenceAudioInflight.delete(key);
+                    this.serverSentenceRequestIds.delete(key);
                 });
             this.serverSentenceAudioInflight.set(key, fetchPromise);
             return fetchPromise;
@@ -1606,6 +1593,7 @@
         },
 
         async getOrPrepareServerSentenceAudioElement(state, sentenceIndex) {
+            if (state.playbackSessionId !== this.playbackSessionId) throw new Error('Stale server session');
             const key = this.getServerSentenceCacheKey(state, sentenceIndex);
             if (this.serverPreparedAudioElements.has(key)) {
                 this.logPlaybackGuardEvent('server-prepared-hit', {
@@ -1617,7 +1605,9 @@
             }
             const prepareStartedAt = performance.now();
             const payload = await this.getOrFetchServerSentenceAudio(state, sentenceIndex);
-            if (state.playbackSessionId !== this.playbackSessionId) {
+            if (state.playbackSessionId !== this.playbackSessionId ||
+                this.serverSentenceAudioCache.get(key) !== payload ||
+                key !== this.getServerSentenceCacheKey(state, sentenceIndex)) {
                 throw new Error('Stale server prepared audio');
             }
             const prepared = this.createPreparedServerAudioElement(payload);
@@ -1656,8 +1646,7 @@
                 this.getOrPrepareServerSentenceAudioElement(state, nextIndex).catch((error) => {
                     this.logPlaybackGuardEvent('server-precache-failed', {
                         paragraphIndex: state.paragraphIndex,
-                        sentenceIndex: nextIndex,
-                        error: String(error && error.message ? error.message : error)
+                        sentenceIndex: nextIndex
                     });
                 });
 
@@ -1680,6 +1669,7 @@
             const waitMs = this.getServerHandoffWaitMs();
             if (waitMs <= 0) return;
             const startedAt = performance.now();
+            let timer;
             try {
                 const nextReadyPromise = this.getOrPrepareServerSentenceAudioElement(state, nextIndex);
                 let resolvedBy = 'timeout';
@@ -1687,7 +1677,7 @@
                     nextReadyPromise.then(() => {
                         resolvedBy = 'ready';
                     }),
-                    new Promise((resolve) => setTimeout(resolve, waitMs))
+                    new Promise(resolve => { timer = setTimeout(resolve, waitMs); })
                 ]);
                 this.logPlaybackGuardEvent('server-next-wait-finish', {
                     paragraphIndex: state.paragraphIndex,
@@ -1700,19 +1690,18 @@
             } catch (error) {
                 this.logPlaybackGuardEvent('server-next-wait-error', {
                     paragraphIndex: state.paragraphIndex,
-                    sentenceIndex: nextIndex,
-                    error: String(error && error.message ? error.message : error)
+                    sentenceIndex: nextIndex
                 });
+            } finally {
+                clearTimeout(timer);
             }
         },
 
         async playServerSentence(state, sentenceIndex) {
-            if (!this.continuousReadingActive) return;
-            if (state.playbackSessionId !== this.playbackSessionId) return;
-            if (sentenceIndex >= state.sentences.length) {
-                this.onServerParagraphComplete(state);
-                return;
-            }
+            const current = () => this.continuousReadingActive && this.serverPlaybackState === state &&
+                state.playbackSessionId === this.playbackSessionId;
+            if (!current()) return;
+            if (sentenceIndex >= state.sentences.length) return this.onServerParagraphComplete(state);
 
             state.sentenceIndex = sentenceIndex;
             const sentence = state.sentences[sentenceIndex];
@@ -1721,231 +1710,74 @@
             this.ttsActive = true;
             this.isPaused = false;
             this.pausedForHiddenTab = false;
-
             const startTime = performance.now();
             this.lastGapMs = this.lastUtteranceEndTime ? startTime - this.lastUtteranceEndTime : null;
             this.updateDiagnosticsPanel();
-            this.logPlaybackGuardEvent('server-sentence-play-start', {
-                paragraphIndex: state.paragraphIndex,
-                sentenceIndex,
-                gapMs: this.lastGapMs
-            });
 
-            let prepared;
-            // Queue current sentence first, then enqueue lookahead.
-            // This keeps FIFO server queues in correct playback order.
-            const currentSentencePromise = this.getOrPrepareServerSentenceAudioElement(state, sentenceIndex);
-            this.primeNextServerSentence(state, sentenceIndex);
+            let phase = 'fetch';
+            let source;
             try {
-                prepared = await currentSentencePromise;
-            } catch (error) {
-                if (state.playbackSessionId !== this.playbackSessionId || !this.continuousReadingActive) return;
-                this.logPlaybackGuardEvent('server-sentence-fetch-error', {
-                    paragraphIndex: state.paragraphIndex,
-                    sentenceIndex,
-                    error: String(error && error.message ? error.message : error)
-                });
-                this.ttsActive = false;
-                this.currentUtteranceStartOffset = 0;
-                this.lastUtteranceEndTime = performance.now();
-                this.playServerSentence(state, sentenceIndex + 1);
-                return;
-            }
+                const pending = this.getOrPrepareServerSentenceAudioElement(state, sentenceIndex);
+                this.primeNextServerSentence(state, sentenceIndex);
+                const prepared = await pending;
+                if (!current()) return;
+                if (sentenceIndex === 0) await this.waitForNextServerSentenceReady(state, sentenceIndex);
+                if (!current()) return;
+                this.serverPreparedAudioElements.delete(this.getServerSentenceCacheKey(state, sentenceIndex));
+                this.stopCurrentServerSource();
+                this.cancelScheduledNext();
 
-            if (state.playbackSessionId !== this.playbackSessionId || !this.continuousReadingActive) return;
-            // Refresh the precache window once the current sentence payload is ready.
-            this.primeNextServerSentence(state, sentenceIndex);
-            if (sentenceIndex === 0) {
-                await this.waitForNextServerSentenceReady(state, sentenceIndex);
-            }
+                phase = 'payload';
+                const buffer = prepared?.audioBuffer || prepared?.payload?.audioBuffer;
+                if (!prepared?.payload || !buffer) throw new Error('Missing server audio');
+                phase = 'graph';
+                const context = this.ensureServerAudioGraph();
+                if (!context || !this.serverAudioGainNode) throw new Error('Missing audio graph');
+                phase = 'resume';
+                const resumed = await this.resumeServerAudioPlayback();
+                if (!current()) return;
+                if (!resumed) throw new Error('Audio context suspended');
+                if (this.coordinated?.() && !this.channel.allowed()) return;
 
-            if (state.playbackSessionId !== this.playbackSessionId || !this.continuousReadingActive) return;
-
-            const sentenceKey = this.getServerSentenceCacheKey(state, sentenceIndex);
-            this.serverPreparedAudioElements.delete(sentenceKey);
-            this.stopCurrentServerSource();
-            this.cancelScheduledNext();  // Cancel any previously scheduled next sentence
-            const payload = prepared && prepared.payload ? prepared.payload : null;
-            const audioBuffer = prepared && prepared.audioBuffer
-                ? prepared.audioBuffer
-                : payload && payload.audioBuffer
-                    ? payload.audioBuffer
-                    : null;
-            
-            const readyAt = performance.now();
-            const fetchLatencyMs = Math.max(0, Math.round(readyAt - startTime));
-            if (this.CONFIG.SHOW_DIAGNOSTICS_PANEL) {
-                console.debug('[TTS][Timing] Sentence ready to play', {
-                    paragraphIndex: state.paragraphIndex,
-                    sentenceIndex,
-                    fetchLatencyMs,
-                    // If fetchLatencyMs is near 0, data was cached (prefetch worked)
-                    servedFromCache: fetchLatencyMs < 20,
-                    sessionId: state.playbackSessionId
-                });
-            }
-            
-            // PATCH: prefetch next sentences immediately when payload arrives,
-            // don't wait for audio processing - this eliminates decode latency delays
-            const next1 = sentenceIndex + 1;
-            const next2 = sentenceIndex + 2;
-            if (next1 < state.sentences.length) {
-                this.getOrFetchServerSentenceAudio(state, next1).catch(() => {});
-            }
-            if (next2 < state.sentences.length) {
-                this.getOrFetchServerSentenceAudio(state, next2).catch(() => {});
-            }
-            
-            if (!payload || !audioBuffer) {
-                this.logPlaybackGuardEvent('server-sentence-payload-missing', {
-                    paragraphIndex: state.paragraphIndex,
-                    sentenceIndex
-                });
-                this.ttsActive = false;
-                this.currentUtteranceStartOffset = 0;
-                this.lastUtteranceEndTime = performance.now();
-                this.playServerSentence(state, sentenceIndex + 1);
-                return;
-            }
-
-            const context = this.ensureServerAudioGraph();
-            if (!context || !this.serverAudioGainNode) {
-                this.logPlaybackGuardEvent('server-audio-context-missing', {
-                    paragraphIndex: state.paragraphIndex,
-                    sentenceIndex
-                });
-                this.ttsActive = false;
-                this.currentUtteranceStartOffset = 0;
-                this.lastUtteranceEndTime = performance.now();
-                this.playServerSentence(state, sentenceIndex + 1);
-                return;
-            }
-
-            const source = context.createBufferSource();
-            source.buffer = audioBuffer;
-            source.connect(this.serverAudioGainNode);
-            this.serverCurrentSource = source;
-
-            const sampleRate = Number(payload && payload.sampleRate);
-            const audioLength = Number(payload && payload.audioLength);
-            const durationMs = (Number.isFinite(sampleRate) && sampleRate > 0 && Number.isFinite(audioLength) && audioLength > 0)
-                ? (audioLength / (sampleRate * 2)) * 1000
-                : (Number.isFinite(audioBuffer.duration) ? audioBuffer.duration * 1000 : 0);
-            this.scheduleServerWordHighlights(sentence.text, sentence.startOffset, durationMs);
-
-            source.onended = () => {
-                // Look-ahead scheduling: onended is now just for cleanup
-                // The next sentence is already scheduled via scheduleNextSentence
-                if (state.playbackSessionId !== this.playbackSessionId) return;
-                if (this.serverCurrentSource === source) {
+                phase = 'start';
+                source = context.createBufferSource();
+                source.buffer = buffer;
+                source.connect(this.serverAudioGainNode);
+                this.serverCurrentSource = source;
+                source.onended = () => {
+                    if (!current() || source !== this.serverCurrentSource) return;
                     this.serverCurrentSource = null;
-                }
-                this.channel?.audio('end','server');
-                const following = state.sentences[sentenceIndex + 1];
-                if (this.coordinated?.() && following && this.channel.boundary(state.paragraphIndex,following.startOffset)) return;
-                this.logPlaybackGuardEvent('server-sentence-source-ended', {
-                    paragraphIndex: state.paragraphIndex,
-                    sentenceIndex
-                });
-                this.ttsActive = false;
-                this.currentUtteranceStartOffset = 0;
-                this.lastUtteranceEndTime = performance.now();
-                // Note: next sentence is already scheduled, no need to call playServerSentence here
-                // If scheduledNextSource is null (last sentence), handle paragraph completion
-                if (!this.scheduledNextSource) {
-                    // Check if there are more sentences - if not, paragraph is complete
-                    if (sentenceIndex + 1 >= state.sentences.length) {
-                        this.onServerParagraphComplete(state);
-                    } else {
-                        // Fallback: schedule didn't work, try reactive approach
-                        this.playServerSentence(state, sentenceIndex + 1);
-                    }
-                }
-            };
-
-            this.resumeServerAudioPlayback()
-                .then(() => {
-                    if (state.playbackSessionId !== this.playbackSessionId || !this.continuousReadingActive) {
-                        if (this.serverCurrentSource === source) this.stopCurrentServerSource();
-                        return;
-                    }
-                    const handoffMs = Math.max(0, Math.round(performance.now() - startTime));
-                    this.logPlaybackGuardEvent('server-sentence-source-start', {
-                        paragraphIndex: state.paragraphIndex,
-                        sentenceIndex,
-                        handoffMs
-                    });
-                    
-                    // Look-ahead scheduling: track when playback starts
-                    this.serverPlaybackStartTime = this.serverAudioContext.currentTime;
-
-                    // PROACTIVE FETCHING: Start audio immediately
-                    // FIX: source.start() returns void, NOT a Promise.
-                    // Do NOT chain .then()/.catch() on it.
-                    // Gap measurement goes here, before start():
-                    if (this.CONFIG.SHOW_DIAGNOSTICS_PANEL) {
-                        const playStartedAt = performance.now();
-                        const gapMs = this.lastUtteranceEndTime
-                            ? Math.max(0, Math.round(playStartedAt - this.lastUtteranceEndTime))
-                            : null;
-                        console.debug('[TTS][Gap] Sentence gap measured', {
-                            paragraphIndex: state.paragraphIndex,
-                            sentenceIndex,
-                            gapMs,
-                            audible: gapMs !== null && gapMs > 200,
-                            servedFromCache: fetchLatencyMs < 20
-                        });
-                    }
-
-                    try {
-                        if (this.coordinated?.() && !this.channel.allowed()) return;
-                        source.start(0);
-                        this.channel?.audio('start','server');
-
-                        // Look-ahead scheduling: schedule next sentence during playback
-                        const nextIndex = sentenceIndex + 1;
-                        if (nextIndex < state.sentences.length) {
-                            this.scheduleNextSentence(state, nextIndex, audioBuffer.duration);
-                        }
-                    } catch (startError) {
-                        // source may have already been stopped (stale session race)
-                        if (state.playbackSessionId !== this.playbackSessionId) return;
-                        this.logPlaybackGuardEvent('server-audio-start-error', {
-                            paragraphIndex: state.paragraphIndex,
-                            sentenceIndex,
-                            error: String(startError && startError.message ? startError.message : startError)
-                        });
-                        if (this.serverCurrentSource === source) {
-                            this.serverCurrentSource = null;
-                        }
-                        this.ttsActive = false;
-                        this.currentUtteranceStartOffset = 0;
-                        this.lastUtteranceEndTime = performance.now();
-                        this.playServerSentence(state, sentenceIndex + 1);
-                    }
-                })
-                .catch((resumeError) => {
-                    if (state.playbackSessionId !== this.playbackSessionId) return;
-                    this.logPlaybackGuardEvent('server-audio-resume-error', {
-                        paragraphIndex: state.paragraphIndex,
-                        sentenceIndex,
-                        error: String(resumeError && resumeError.message ? resumeError.message : resumeError)
-                    });
-                    if (this.serverCurrentSource === source) {
-                        this.serverCurrentSource = null;
-                    }
+                    this.channel?.audio('end','server');
+                    const following = state.sentences[sentenceIndex + 1];
+                    if (this.coordinated?.() && following &&
+                        this.channel.boundary(state.paragraphIndex, following.startOffset)) return;
                     this.ttsActive = false;
                     this.currentUtteranceStartOffset = 0;
                     this.lastUtteranceEndTime = performance.now();
-                    this.playServerSentence(state, sentenceIndex + 1);
-                });
+                    if (!this.scheduledNextSource) this.playServerSentence(state, sentenceIndex + 1);
+                };
+                this.serverPlaybackStartTime = context.currentTime;
+                source.start(0);
+            } catch {
+                if (current()) this.failServerSentence(state, sentenceIndex, phase);
+                return;
+            }
+
+            this.serverFailures = 0;
+            this.setServerDegraded(false);
+            this.channel?.audio('start','server');
+            this.logPlaybackGuardEvent('server-sentence-source-start', {
+                paragraphIndex: state.paragraphIndex, sentenceIndex,
+                handoffMs: Math.round(performance.now() - startTime)
+            });
+            this.scheduleServerWordHighlights(sentence.text, sentence.startOffset, source.buffer.duration * 1000);
+            this.scheduleNextSentence(state, sentenceIndex + 1, source.buffer.duration);
         },
 
         startServerPlaybackFromParagraph(index, options = {}) {
             if (!this.continuousReadingActive) return;
 
             this.stopServerAudioPlayback();
-            // REMOVED: this.clearServerSentenceCache() — Fix 1
             this.cancelActiveSpeechQueue('server-voice-start');
             this.queuedParagraphs.clear();
             this.queuedStartOffsets.clear();
@@ -2020,28 +1852,8 @@
             };
             this.serverPlaybackState = state;
             
-            // PREFETCH: Start playback when sentence 0 is ready, prefetch others in background
-            if (this.CONFIG.SERVER_PRECACHE_MODE && sentences.length > 1) {
-                // Fire prefetch for sentences 1 and 2 in background — don't await them
-                for (let i = 1; i < Math.min(3, sentences.length); i++) {
-                    this.getOrPrepareServerSentenceAudioElement(state, i).catch(() => {});
-                }
-            }
-
-            // Start playback immediately when sentence 0 is ready —
-            // don't wait for any other sentences
-            this.getOrPrepareServerSentenceAudioElement(state, 0)
-                .then(() => {
-                    if (state.playbackSessionId === this.playbackSessionId && this.continuousReadingActive) {
-                        this.playServerSentence(state, 0);
-                    }
-                })
-                .catch(() => {
-                    // Sentence 0 fetch failed — try playing anyway (playServerSentence handles errors)
-                    if (state.playbackSessionId === this.playbackSessionId && this.continuousReadingActive) {
-                        this.playServerSentence(state, 0);
-                    }
-                });
+            // Only the foreground player owns sentence zero, including a failed first request.
+            this.playServerSentence(state, 0);
 
             // Prefetch next paragraph's sentences in background while current plays
             if (!this.replyStream) this._prefetchNextParagraphSentences(index, state.playbackSessionId);

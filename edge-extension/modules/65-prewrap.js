@@ -72,6 +72,13 @@
 
         buildSpanWordHighlightData(paraElement) {
             if (!paraElement || !paraElement.isConnected) return null;
+            // A fast seek can revisit this element before the previous idle callback.
+            const index = this.pendingReverts?.findIndex(item => item.element === paraElement) ?? -1;
+            if (index >= 0) {
+                const [old] = this.pendingReverts.splice(index, 1);
+                this.unwrapWordSpans(paraElement, old.wordSpans);
+                if (!this.pendingReverts.length) this.cancelPendingRevert();
+            }
             const originalHTML = paraElement.innerHTML;
             const wordSpans = [];
             const walker = document.createTreeWalker(paraElement, NodeFilter.SHOW_TEXT, null, false);
@@ -220,26 +227,33 @@
         },
 
         deferProcessedParagraphRevert() {
-            const { element, originalHTML, wordSpans, usesCssHighlights } = this.processedParagraph;
-            if (element) {
-                this.pendingReverts.push({ element, originalHTML, wordSpans, usesCssHighlights });
-                this.schedulePendingRevert();
-            }
+            const { element, wordSpans, usesCssHighlights } = this.processedParagraph;
             this.processedParagraph = this.createEmptyProcessedParagraph();
             this.currentWordSpan = null;
             this.clearCssWordHighlight();
+            if (!element?.isConnected || usesCssHighlights || !wordSpans?.length) return;
+
+            // Idle callbacks can be starved throughout a long read. Restore the
+            // oldest spans under pressure instead of leaving wrappers in the page.
+            if (this.pendingReverts.length >= 50) this.drainPendingReverts(8);
+            this.pendingReverts.push({element, wordSpans});
+            this.schedulePendingRevert();
+        },
+
+        drainPendingReverts(limit) {
+            for (const {element, wordSpans} of this.pendingReverts.splice(0, limit)) {
+                if (!element.isConnected || element === this.processedParagraph.element ||
+                    this.prewrappedParagraphs?.has(element)) continue;
+                this.unwrapWordSpans(element, wordSpans);
+            }
         },
 
         schedulePendingRevert() {
-            if (this.pendingRevertId) return;
+            if (this.pendingRevertId != null) return;
             const run = () => {
                 this.pendingRevertId = null;
                 this.pendingRevertUsesIdle = false;
-                if (this.pendingReverts.length === 0) return;
-                const next = this.pendingReverts.shift();
-                if (next && next.element && !next.usesCssHighlights) {
-                    this.unwrapWordSpans(next.element, next.wordSpans);
-                }
+                this.drainPendingReverts(8);
                 if (this.pendingReverts.length > 0) {
                     this.schedulePendingRevert();
                 }
@@ -255,7 +269,7 @@
         },
 
         cancelPendingRevert() {
-            if (!this.pendingRevertId) return;
+            if (this.pendingRevertId == null) return;
             if (this.pendingRevertUsesIdle && 'cancelIdleCallback' in window) {
                 cancelIdleCallback(this.pendingRevertId);
             } else {
@@ -267,12 +281,7 @@
 
         flushPendingReverts() {
             this.cancelPendingRevert();
-            while (this.pendingReverts.length > 0) {
-                const next = this.pendingReverts.shift();
-                if (next && next.element && !next.usesCssHighlights) {
-                    this.unwrapWordSpans(next.element, next.wordSpans);
-                }
-            }
+            this.drainPendingReverts(this.pendingReverts.length);
         },
 
         updateDiagnosticsPanel() {

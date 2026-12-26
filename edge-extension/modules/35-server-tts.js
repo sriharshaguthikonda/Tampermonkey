@@ -30,13 +30,13 @@
         },
 
         isServerAudioPlaybackAvailable() {
-            return Boolean(this.serverAudioContext && this.serverCurrentSource);
+            return Boolean(this.serverAudioContext && (this.serverCurrentSource || this.scheduledNextSource));
         },
 
         isServerAudioPlaying() {
             return Boolean(
                 this.serverAudioContext &&
-                this.serverCurrentSource &&
+                (this.serverCurrentSource || this.scheduledNextSource) &&
                 this.serverAudioContext.state === 'running'
             );
         },
@@ -44,7 +44,7 @@
         isServerAudioPaused() {
             return Boolean(
                 this.serverAudioContext &&
-                this.serverCurrentSource &&
+                (this.serverCurrentSource || this.scheduledNextSource) &&
                 this.serverAudioContext.state === 'suspended'
             );
         },
@@ -74,81 +74,93 @@
         },
 
         async scheduleNextSentence(state, nextIndex, currentBufferDuration) {
-            if (this.coordinated?.()) return;
-            // Look-ahead scheduling: schedule next sentence to start exactly when current ends
-            if (!this.serverAudioContext) return;
-            if (state.playbackSessionId !== this.playbackSessionId) return;
-            if (nextIndex >= state.sentences.length) return;
-
+            if (this.coordinated?.() || nextIndex >= state.sentences.length) return;
             const context = this.serverAudioContext;
+            const current = this.serverCurrentSource;
+            if (!context || !current || state.playbackSessionId !== this.playbackSessionId) return;
             const nextStartTime = this.serverPlaybackStartTime + currentBufferDuration;
-
-            // Fetch and prepare next sentence audio
-            let prepared;
             try {
-                prepared = await this.getOrPrepareServerSentenceAudioElement(state, nextIndex);
-            } catch (error) {
-                this.logPlaybackGuardEvent('lookahead-fetch-error', {
-                    paragraphIndex: state.paragraphIndex,
-                    sentenceIndex: nextIndex,
-                    error: String(error && error.message ? error.message : error)
-                });
-                return;
-            }
-
-            if (state.playbackSessionId !== this.playbackSessionId) return;
-            if (!prepared || !prepared.audioBuffer) return;
-
-            const audioBuffer = prepared.audioBuffer;
-            const payload = prepared.payload || null;
-
-            // Create source for next sentence
-            const nextSource = context.createBufferSource();
-            nextSource.buffer = audioBuffer;
-            nextSource.connect(this.serverAudioGainNode);
-
-            // Schedule to start exactly when current ends
-            try {
-                nextSource.start(nextStartTime);
-                this.scheduledNextSource = nextSource;
-
-                this.logPlaybackGuardEvent('lookahead-scheduled', {
-                    paragraphIndex: state.paragraphIndex,
-                    sentenceIndex: nextIndex,
-                    nextStartTime,
-                    currentTime: context.currentTime,
-                    bufferDuration: audioBuffer.duration
-                });
-
-                // Set up onended for cleanup and triggering the one after
-                nextSource.onended = () => {
-                    if (state.playbackSessionId !== this.playbackSessionId) return;
-                    if (this.scheduledNextSource === nextSource) {
-                        this.scheduledNextSource = null;
-                    }
-                    // Continue the chain
+                const prepared = await this.getOrPrepareServerSentenceAudioElement(state, nextIndex);
+                // A slow fetch can finish after onended already started reactive playback.
+                if (state.playbackSessionId !== this.playbackSessionId || state !== this.serverPlaybackState ||
+                    current !== this.serverCurrentSource || !prepared?.audioBuffer || !prepared.payload) return;
+                const next = context.createBufferSource();
+                next.buffer = prepared.audioBuffer;
+                next.connect(this.serverAudioGainNode);
+                next.onended = () => {
+                    if (next !== this.scheduledNextSource || state !== this.serverPlaybackState ||
+                        state.playbackSessionId !== this.playbackSessionId) return;
+                    this.scheduledNextSource = null;
                     this.playServerSentence(state, nextIndex + 1);
                 };
-
-                // Schedule word highlights for next sentence
-                const sampleRate = Number(payload && payload.sampleRate);
-                const audioLength = Number(payload && payload.audioLength);
-                const durationMs = (Number.isFinite(sampleRate) && sampleRate > 0 && Number.isFinite(audioLength) && audioLength > 0)
-                    ? (audioLength / (sampleRate * 2)) * 1000
-                    : (Number.isFinite(audioBuffer.duration) ? audioBuffer.duration * 1000 : 0);
-
-                const nextSentence = state.sentences[nextIndex];
-                // Offset highlights by the time until next starts
-                const timeUntilNext = Math.max(0, (nextStartTime - context.currentTime) * 1000);
-                this.scheduleServerWordHighlights(nextSentence.text, nextSentence.startOffset, durationMs, timeUntilNext);
-
-            } catch (startError) {
-                this.logPlaybackGuardEvent('lookahead-start-error', {
-                    paragraphIndex: state.paragraphIndex,
-                    sentenceIndex: nextIndex,
-                    error: String(startError && startError.message ? startError.message : startError)
+                next.start(nextStartTime);
+                this.scheduledNextSource = next;
+                const sentence = state.sentences[nextIndex];
+                const delay = Math.max(0, (nextStartTime - context.currentTime) * 1000);
+                this.scheduleServerWordHighlights(sentence.text, sentence.startOffset,
+                    prepared.audioBuffer.duration * 1000, delay);
+            } catch {
+                // The foreground onended handler will try this sentence when it is due.
+                this.logPlaybackGuardEvent('lookahead-failed', {
+                    paragraphIndex: state.paragraphIndex, sentenceIndex: nextIndex
                 });
             }
+        },
+
+        setServerDegraded(degraded) {
+            if (!!this.serverDegraded === degraded) return;
+            this.serverDegraded = degraded;
+            this.sendRuntimeMessageAsync({action:'serverTtsStatus', degraded}).catch(() => {});
+        },
+
+        failServerSentence(state, sentenceIndex, phase) {
+            const {paragraphIndex} = state;
+            const sentence = state.sentences[sentenceIndex];
+            const para = this.paragraphsList[paragraphIndex];
+            const failures = (this.serverFailures || 0) + 1;
+            const delay = failures < 2 ? 0 : Math.min(30, 2 ** (failures - 2));
+            const pos = {
+                paragraphIndex, startCharIndex: sentence.startOffset, failed: true,
+                element: para?.element, stream: this.replyStream?.node, path: location.pathname,
+                prefix: para?.text.slice(0, sentence.startOffset + sentence.text.length),
+                retryAt: Date.now() + delay * 1000, failures
+            };
+            console.warn('[TTS] Server sentence failed', {phase, paragraphIndex, sentenceIndex, failures});
+            if (failures >= 3) this.setServerDegraded(true);
+            const shared = this.coordinated?.();
+            if (shared) this.channel.halt(false, pos);
+            else {
+                this.stopTTS(false);
+                this.serverRetry = pos;
+            }
+            const message = failures >= 3 ? 'Server speech repeatedly failed.' : 'Server speech stopped.';
+            const action = shared ? 'Choose Resume in the queue' : 'Use Pause/Resume';
+            this.showNotification(message + ' ' + action + (delay ? ' in ' + delay + 's' : '') + ' to retry.');
+        },
+
+        canRetryServerSentence(pos, para, node) {
+            if (pos.retryAt > Date.now()) {
+                this.showNotification('Wait ' + Math.ceil((pos.retryAt - Date.now()) / 1000) + 's before retrying.');
+                return false;
+            }
+            if (!para || location.pathname !== pos.path || !para.text.startsWith(pos.prefix) ||
+                (node ? !node.isConnected : para.element !== pos.element || !pos.element?.isConnected)) {
+                this.showNotification('Text changed. Select the sentence again.');
+                return false;
+            }
+            this.serverFailures = pos.failures;
+            return true;
+        },
+
+        retryServerSentence() {
+            const pos = this.serverRetry;
+            this.refreshParagraphsIfNeeded(true);
+            const index = this.paragraphsList.findIndex(p => p.element === pos.element);
+            if (!this.canRetryServerSentence(pos, this.paragraphsList[index], pos.stream)) return;
+            this.serverRetry = null;
+            this.continuousReadingActive = true;
+            if (pos.stream) this.beginReplyStream(pos.stream, {...pos, paragraphIndex:index});
+            else this.readFromParagraph(index, {startCharIndex:pos.startCharIndex});
         },
 
         async pauseServerAudioPlayback() {
@@ -166,8 +178,9 @@
             if (!this.serverAudioContext) return false;
             if (this.serverAudioContext.state === 'running') return true;
             try {
-                await this.serverAudioContext.resume();
-                return this.serverAudioContext.state === 'running';
+                const context = this.serverAudioContext;
+                await context.resume();
+                return context === this.serverAudioContext && context.state === 'running';
             } catch (_error) {
                 return false;
             }

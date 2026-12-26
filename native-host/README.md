@@ -29,6 +29,10 @@ Summary is opt-in. It sends at most 4,000 characters to an already loaded LM Stu
 
 ### Controls and recovery
 
+If server speech fails, the reader stops at the unheard sentence. Choose **Resume** on the interrupted item, or **Pause/Resume** in independent mode. Repeated failures add a short wait before retry, up to 30 seconds. After three failures the tab shows a **TTS!** badge. Successful server playback clears it. If the source text changed, select the sentence again.
+
+Update the Windows helper along with extension 1.39 or later. Older helpers can restart a failed read when an alert finishes. Close the readers, wait for the helper to exit and rerun the setup command above.
+
 - **Play** or **Resume** on an item takes priority. **Focus** brings its source tab forward. **Dismiss** removes the item. Switching windows alone never moves speech between coordinated readers. The old hidden-tab pause policy applies in independent mode.
 - **Pause** retains the position. **Stop** pauses automatic starts and returns queued replies to the unread list. Use **Resume** to allow automatic starts again or choose a reply. **Skip** advances past the current reading. Assign optional global reader shortcuts in the browser's extension shortcut settings.
 - **Disconnected** means the extension will not start another coordinated stream. Check your ID and browser, then use **Retry**. An administrator policy can also block native messaging. If Windows setup is unavailable, enable independent mode explicitly.

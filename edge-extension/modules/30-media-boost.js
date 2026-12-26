@@ -7,6 +7,21 @@
         return;
     }
 
+    const warned = new Set();
+    function warnOnce(operation) {
+        if (warned.has(operation)) return;
+        warned.add(operation);
+        console.warn('[TTSReader] media ' + operation + ' failed');
+    }
+
+    async function changeContext(ctx, operation) {
+        try {
+            await ctx[operation]();
+        } catch {
+            warnOnce(operation);
+        }
+    }
+
     Object.assign(ns.TTSReader, {
         // SECTION 07: Media Boost
         // -----------------------------------------------------------------------------
@@ -25,8 +40,8 @@
                     source.connect(gainNode);
                     gainNode.connect(ctx.destination);
                     this.audioContexts.set(mediaElement, { ctx, gainNode });
-                } catch (error) {
-                    console.warn('Volume boost unavailable for media element:', error);
+                } catch {
+                    warnOnce('boost');
                     return;
                 }
             }
@@ -36,18 +51,14 @@
             audio.gainNode.gain.value = this.CONFIG.VOLUME_BOOST_LEVEL;
             mediaElement.volume = 1;
             if (audio.ctx.state === 'suspended') {
-                audio.ctx.resume().catch(() => {});
+                changeContext(audio.ctx, 'resume');
             }
         },
 
         updateVolumeBoostForTrackedMedia() {
             for (const [mediaElement, audio] of this.audioContexts.entries()) {
                 if (!mediaElement || !mediaElement.isConnected) {
-                    try {
-                        if (audio && audio.ctx && typeof audio.ctx.close === 'function') {
-                            audio.ctx.close();
-                        }
-                    } catch (_err) {}
+                    if (audio?.ctx?.close) changeContext(audio.ctx, 'close');
                     this.audioContexts.delete(mediaElement);
                     continue;
                 }

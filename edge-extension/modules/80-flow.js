@@ -49,6 +49,9 @@
         },
 
         stopTTS(notify = true) {
+            if (notify && this.serverDegraded) this.setServerDegraded(false);
+            this.serverRetry = null;
+            this.serverFailures = 0;
             this.clearReplyStream?.();
             this.nextAutoRead = null;
             const coordinated = this.coordinated?.();
@@ -74,7 +77,7 @@
             this.chunkContinuationTimeoutId = null;
             this.stopServerAudioPlayback();
             this.serverPlaybackState = null;
-            this._evictCacheForSession(this.playbackSessionId);
+            this.clearServerSentenceCache();
             if (this.speechSynthesis.speaking || this.speechSynthesis.pending) {
                 this.speechSynthesis.cancel();
             }
@@ -126,17 +129,19 @@
                 this.channel.send({op:this.channel.paused ? 'resume' : 'pause'});
                 return;
             }
+            if (this.serverRetry && !this.continuousReadingActive) return this.retryServerSentence();
             if (this.isServerAudioPlaybackAvailable()) {
+                const context = this.serverAudioContext;
                 if (this.isPaused) {
                     this.resumeServerAudioPlayback().then((resumed) => {
-                        if (!resumed) return;
+                        if (!resumed || context !== this.serverAudioContext) return;
                         this.isPaused = false;
                         this.ttsActive = true;
                         this.showNotification('Resumed');
                     }).catch(() => {});
                 } else {
                     this.pauseServerAudioPlayback().then((paused) => {
-                        if (!paused) return;
+                        if (!paused || context !== this.serverAudioContext) return;
                         this.isPaused = true;
                         this.ttsActive = false;
                         this.clearServerWordHighlightTimers();

@@ -1,8 +1,23 @@
 # Z Code work plan for the TTS reader
 
-26 December 2026 · Baseline [5d07244](https://github.com/sriharshaguthikonda/Tampermonkey/commit/5d07244) · [Open issues](https://github.com/sriharshaguthikonda/Tampermonkey/issues?q=is%3Aissue+is%3Aopen)
+27 December 2026 · Implementation through [2ddbfde](https://github.com/sriharshaguthikonda/Tampermonkey/commit/2ddbfde) · [Open issues](https://github.com/sriharshaguthikonda/Tampermonkey/issues?q=is%3Aissue+is%3Aopen)
 
-**Start with [#10](https://github.com/sriharshaguthikonda/Tampermonkey/issues/10).** Play sentences A, B and C through the server path. Fail B after A finishes while C is ready. The reader must stay on B, tell the listener what happened and retry B only when asked. Today it can advance to C. This is the first test to hand to `test-automator`.
+**Next up are [#18](https://github.com/sriharshaguthikonda/Tampermonkey/issues/18) and [#22](https://github.com/sriharshaguthikonda/Tampermonkey/issues/22).** For #18, compare observer registration and startup isolation in the maintained readers. For #22, inject a rejected profile write before changing the save logic. Work on separate paths and coordinate edits to the shared namespace. Leave Options V2 behind the #22 checks.
+
+## Completed on the working branch
+
+Extension 1.41 and userscript 3.29 passed both builds, 26 root scripts, the Windows host suite and 18 isolated Edge checks. The Edge tests use temporary profiles, real Web Audio and a local host. Synthetic replies and server responses make the failure cases reproducible. They do not establish adoption in an installed profile.
+
+| Issues | Change | Verification |
+| --- | --- | --- |
+| #10 and #6 | 010c9ad stops at the unheard sentence and rejects stale audio. Update the native helper with the extension. | Before the fix C played after B failed, an obsolete fetch survived replacement and an alert could restart a failed read. Tests now verify explicit cross-profile Resume, backoff, badge recovery, cache ownership and suspension with and without a scheduled source. |
+| #11 | 2a68d11 adds the slot regression. Production accounting stayed unchanged. | Missing and duplicate releases both failed the control test. The actual implementation drained the queue, requests and timers. |
+| #7 | f2bee30 bounds deferred cleanup. | With idle callbacks withheld the peak fell from 1,000 to 50 on both paths. Edge retained 1,000 link listeners, edited text and the active highlight. Final backlog was zero. |
+| #26 | 62ea9dd removed eight empty historical sections. | The archived snapshots and substantive notes were preserved. |
+| #27 | 2ddbfde reports each failing media or highlight operation once. | Thrown errors and rejected promises warn without printing exception details. Normal cleanup stays silent. |
+| #28 | 55d007c moved two obsolete scripts to the archive. | Both file hashes match the originals. The maintained path and both update URLs are unchanged. |
+
+Local Z Code specialists supplied test drafts, cleanup changes and counterexamples. The lead corrected contradictory queue assertions and asynchronous checks, then verified the integrated code. A proposed pause workaround was declined after Edge measured both audio levels in sequence with the audio clock frozen during suspension.
 
 ## What to preserve
 
@@ -15,15 +30,15 @@ The owner confirmed four live passes. Use these as regression checks after every
 | Cross-profile playback (#29) | Use two Edge profiles. Start A, queue B and C, drain in order, return to the A bookmark once. Repeat with stop, a lost grant, reconnect, explicit takeover and independent mode. No competing speech in coordinated mode. |
 | Double-click seeking (#30) | While A plays, seek to B and back with looping on and off. Include a new reply, identical text, a re-render and rapid clicks. Only the last manual selection may speak. Check the highlighted word. |
 
-The release snapshot has extension 1.38 and userscript 3.26. Both builds, 21 root scripts, the Windows host suite and 15 isolated Edge checks passed. The four live results came from the owner. Record any additional voice, build and profile combinations separately.
+The earlier release in PR #37 used extension 1.38 and userscript 3.26. Both builds, 21 root scripts, the Windows host suite and 15 isolated Edge checks passed. The four live results came from the owner. Record any additional voice, build and profile combinations separately.
 
 ## Execution order
 
-1. **Protect playback.** Assign #10 reproduction first. Investigate #6 alongside the test design. Integrate stale-result guards before finalizing retries. Test #11 independently. Follow with #7 and the streaming part of #18.
+1. **Check userscript parity.** Start #18 with the observer bus and diagnostics. Keep #6, #7, #10 and #11 as regression checks.
 2. **Make writes observable.** Complete #22 before enabling new settings. Run the #19 and #21 profile comparison in a separate session when the appropriate profiles are available.
 3. **Verify shipped controls.** Close gaps in #33 and #34 before changing overlay layout. Establish #23 contrast checks and capture the settings inventory.
 4. **Implement the approved Options V2 design** in #32 after #22 and the inventory. Keep the wider UI freeze outside the tracked work. Separate #35 speed feedback and #36 shared status from the Options change. #36 depends on #10 and #22 reporting real states.
-5. **Maintain and extend.** Complete the remaining #18 parity work and #26–#28 independently. Keep #20 as its own design and pilot.
+5. **Maintain and extend.** Keep #20 as its own design and pilot after confirming the existing site stays stable.
 
 Check the current issue body and recent comments before each assignment. If an issue is already fixed, verify the original failure case and record the evidence. Do not rewrite working behavior to manufacture a change.
 
@@ -55,27 +70,27 @@ The initial list is open-ended. The lead can add as many bounded assignments as 
 
 **Example of a new finding.** If retrying B after #10 makes C play twice, suspend that patch. Assign `error-detective` to distinguish a late prefetch from an old scheduled source. Give `test-automator` one case for each ordering. Assign the cache case to #6 and the source cancellation case to #10. Integrate each passing patch separately, rerun both interleavings and the four live cases, then resume the original retry task. A new unrelated product feature goes to the backlog.
 
-## Playback and storage work orders
+## Playback regressions and storage work orders
 
-### #10 · Stop on a failed server sentence
+### #10 regression · Stop on a failed server sentence
 
 - Trace `playServerSentence` in `edge-extension/modules/70-auto-read.js`. Inject HTTP failure, timeout, invalid PCM, missing buffer, unavailable graph, rejected resume and thrown source start separately. Include a queued next source and a prefetch failure while the current sentence plays normally.
 - In the active foreground failure path, retain the response identity, paragraph, sentence and start offset. Clear timers, highlights, scheduled audio and stale callbacks. Coordinate release using the existing stop acknowledgement. Never treat a timer as evidence of silence. A speculative fetch failure must not interrupt healthy audio.
 - Show a concise recovery notice using existing controls. Retry the same sentence on explicit action, with no automatic skip or endless retry. Count consecutive failures, back off repeated requests and report degraded service after three failures. Reset on successful playback. Log only the failure class and numeric position. Keep the voice, loop and queue policy.
 - On the userscript path audit `playServerSentence`, `playServerAudio`, rejected `play()` and error callbacks that invoke `onComplete`. Test A → failure → retry B → C, stop during retry, seek, pause and ownership transfer. Verify B plays once and the previous owner remains silent. Separately simulate a browser utterance with neither start nor end. Investigate this unobserved case without introducing a timer that advances speech.
 
-### #6 · Discard stale prefetch results
+### #6 regression · Discard stale prefetch results
 
 In `70-auto-read.js`, inspect `getOrFetchServerSentenceAudio`, `primeNextServerSentence`, `_prefetchNextParagraphSentences` and eviction. Keys already include the playback session. Distinguish wasted cache retention from audible reuse. Resolve an old request after stop, seek or handover and after a replacement request has begun. Verify request ownership both before dispatch and at settlement, including rejection and cleanup. Dispose of obsolete buffers and URLs without deleting newer entries. Valid next-paragraph prefetch must still work. Test the userscript's different key scheme with identical prefixes, changed voice and changed speed.
 
-### #11 · Prove whether the synthesis slots drift
+### #11 regression · Prove whether the synthesis slots drift
 
 The cache hit in `edge-extension/background.js` releases its slot and returns before the network `try/finally`. Removing that release in isolation could leak a slot. Instrument acquisition, transfer, release, request removal and timeouts in a test. Occupy both slots with deferred misses, queue hits and misses, then cancel one, reject one and repeat with delayed completions. Check that active synthesis stays between zero and two, each acquisition ends once, queued work progresses, and no timers or requests survive the drain. Two fresh misses must then run together. If all checks pass, retain the regression and document non-reproduction. Change accounting only for a demonstrated failure.
 
 ### #7 and #18 · Long sessions and parity
 
 - For #7, delay idle callbacks while navigating 1,000 paragraphs. Measure the peak and final `pendingReverts` size in `65-prewrap.js`. Test detached nodes and a paragraph re-highlighted before cleanup. Coalesce or drain bounded batches. Preserve live text, links, listeners and the current highlight. Require a bounded backlog under sustained load and zero after stop.
-- For #18, compare observer subscriptions, diagnostics, logging guards and startup isolation against the maintained script. Use `75-queue.js` and both `queueFromIndex` implementations to test the streaming lookahead discrepancy. Queue only stable content while generating, then restore ordinary lookahead. Demonstrate no duplicate observer or speech after repeated navigation, no raw text in diagnostics and no regression to #31. Track the David and James rate gap under #35.
+- For #18, compare observer subscriptions, diagnostics, logging guards and startup isolation against the maintained script. Use `75-queue.js` and both `queueFromIndex` implementations to test the streaming lookahead limit. Edge calls getEffectiveQueueLookahead(), which returns zero for a stream or a coordinated grant. The userscript caps maxIndex directly. Confirm both paths queue only stable content and restore ordinary lookahead when eligible. Demonstrate no duplicate observer or speech after repeated navigation, no raw text in diagnostics and no regression to #31. Track the David and James rate gap under #35.
 
 ### #22 · Make save failures visible before redesigning Options
 
@@ -118,9 +133,6 @@ Map states from `16-coordination.js`, `coordinator.js` and `panel.js` to the cur
 
 | Issue | Assignment and completion evidence |
 | --- | --- |
-| #26 | Have `documentation-engineer` remove empty historical placeholders or fill only from verified sources. Preserve useful history and check that all eight placeholders are gone. |
-| #27 | Have `error-detective` distinguish harmless cleanup from actionable errors in `30-media-boost.js` and `60-highlight.js`. Inject each exception. Require useful, bounded diagnostics without page content or log floods. |
-| #28 | Inventory installed and raw update paths before archiving obsolete scripts. Preserve the maintained filename and URLs, and verify the updater still targets the intended file. |
 | #20 | Defer new adapters until the ChatGPT regression suite is stable. Review existing implementations and licenses before new infrastructure. Pilot the current site behind a narrow adapter for message, composer, completion and observer scope. Prove parity before adding any site or permissions. |
 
 ## Verification, publication and rollback

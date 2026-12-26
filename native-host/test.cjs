@@ -71,10 +71,23 @@ async function exercise(a,b) {
     assert.equal(chime.alert,'chime');
     b.send({op:'ready',id:'readyB21',auto:true});
     b.send({op:'stopped',token:chime.token,natural:true});
-    const returned=await a.next('grant');
+    let returned=await a.next('grant');
     assert.equal(returned.item.offset,19);
     assert.equal(returned.item.paragraph,1);
     await b.none('grant');
+    // Same alert, but this time synthesis failed before the sentence played.
+    b.send({op:'ready',id:'failedChime',auto:false});
+    assert.equal((await a.next('yield')).when,'sentence');
+    a.send({op:'stopped',token:returned.token,natural:false,failed:true,paragraph:2,offset:27});
+    const alert=await b.next('grant');
+    assert.equal(alert.kind,'alert');
+    b.send({op:'stopped',token:alert.token,natural:true});
+    await a.none('grant');
+    b.send({op:'play',id:'manualA11'});
+    returned=await a.next('grant');
+    assert.equal(returned.item.id,'manualA11');
+    assert.equal(returned.item.offset,27);
+    assert.equal(returned.item.paragraph,2);
     b.send({op:'focus',id:'readyB21'});
     assert.equal((await b.next('focus')).item.id,'readyB21');
     b.send({op:'manual',id:'manualB21'});
