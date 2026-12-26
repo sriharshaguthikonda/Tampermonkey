@@ -49,6 +49,6 @@ Status (2026-12-26):
 - Reviewed: an independent review of both commits found no code defect; the test gaps it found are closed in 445454e and 80801aa.
 - Decided: Ava speaks at 2x at most through Edge, measured twice. Other online natural voices were not measured. Caps, voice choice and routing are unchanged.
 - The owner reported live passes for cross-profile playback (#29), double-click seeking (#30), sequential reply streaming (#31) and recovery after unmuting. Both builds, 21 root scripts, the native host suite and 15 isolated Edge checks passed. The live report did not identify every profile, build or voice tested.
-- Open: a failed sentence on the local server path can still advance unheard ([#10](https://github.com/sriharshaguthikonda/Tampermonkey/issues/10)); the muted-tab stop covers browser voices.
-- Open: parity gaps. The extension's `queueFromIndex` lacks the userscript's stream cap, and the 3x allowance for David and James exists only in the extension.
+- On 27 December, extension 1.41 and userscript 3.29 completed #6, #7, #10, #11 and #26–#28. A failed server sentence now waits for explicit retry. Update the Windows helper with the extension to keep a pending alert from restarting a failed read.
+- Next are observer and diagnostics parity in #18 and save failures in #22. Edge limits streaming through getEffectiveQueueLookahead() and the userscript caps maxIndex directly. Track voice speed feedback separately in #35.
 - Open: a faster local backend, items 1 to 3 in decision 0002.
