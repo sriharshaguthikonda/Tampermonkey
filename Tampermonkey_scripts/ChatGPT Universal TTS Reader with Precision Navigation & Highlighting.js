@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         *** ChatGPT Universal TTS Reader with Precision Navigation & Highlighting (Ignore Content Root)
 // @namespace    http://tampermonkey.net/
-// @version      3.28
+// @version      3.29
 // @description  TTS reader skips designated UI elements under #content-root
 // @author       Your Name (updated by AI)
 // @run-at       document-start
@@ -3647,9 +3647,13 @@
         },
 
         clearCssWordHighlight() {
-            const registry = this.getCssHighlightRegistry();
-            if (registry && typeof registry.delete === 'function') {
-                registry.delete('tts-current-word');
+            try {
+                this.getCssHighlightRegistry()?.delete?.('tts-current-word');
+            } catch {
+                if (!this.warnedHighlightDelete) {
+                    this.warnedHighlightDelete = true;
+                    console.warn('[TTSReader] highlight delete failed');
+                }
             }
             this.currentWordRange = null;
         },

@@ -43,11 +43,13 @@
         },
 
         clearCssWordHighlight() {
-            const registry = this.getCssHighlightRegistry();
-            if (registry && typeof registry.delete === 'function') {
-                try {
-                    registry.delete('tts-current-word');
-                } catch (_) {}
+            try {
+                this.getCssHighlightRegistry()?.delete?.('tts-current-word');
+            } catch {
+                if (!this.warnedHighlightDelete) {
+                    this.warnedHighlightDelete = true;
+                    console.warn('[TTSReader] highlight delete failed');
+                }
             }
             this.currentWordRange = null;
         },
