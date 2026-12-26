@@ -145,11 +145,8 @@ function cancelRequestsForTab(tabId) {
     }
 }
 
-function getPrefetchCacheKey(text, voiceId, speed) {
-    const normalizedText = (text || '').trim().toLowerCase();
-    const normalizedVoice = (voiceId || '').trim();
-    const normalizedSpeed = String(Number(speed) || 1.0);
-    return `${normalizedText}|${normalizedVoice}|${normalizedSpeed}`;
+function getPrefetchCacheKey(text, voiceId, speed, baseUrl) {
+    return JSON.stringify([baseUrl, text, voiceId, speed]);
 }
 
 function setPrefetchCache(key, data) {
@@ -224,7 +221,7 @@ async function synthesizeServerTts(request) {
     await acquireSynthesisSlot();  // <--- NEW LINE ADDED HERE
 
     // Check prefetch cache first (outside try-finally to avoid slot issues)
-    const cacheKey = getPrefetchCacheKey(text, voiceId, speed);
+    const cacheKey = getPrefetchCacheKey(text, voiceId, speed, baseUrl);
     const cachedData = getPrefetchCache(cacheKey);
     if (cachedData) {
         releaseSynthesisSlot();  // Release slot for cache hit
@@ -280,13 +277,8 @@ async function synthesizeServerTts(request) {
             headersMs: Math.max(0, Math.round(headersAt - startedAt))
         });
         const sampleRateHeader = synthesisResult.headers.get('X-Audio-Sample-Rate');
-        const sampleRate = Number.isFinite(Number(sampleRateHeader))
-            ? Math.max(8000, Math.round(Number(sampleRateHeader)))
-            : 24000;
+        const sampleRate = Number(sampleRateHeader || 24000);
         const audioLengthHeader = synthesisResult.headers.get('X-Audio-Length');
-        let audioLength = Number.isFinite(Number(audioLengthHeader))
-            ? Math.max(0, Math.round(Number(audioLengthHeader)))
-            : 0;
 
         let pcmBytes;
         let firstChunkAt = 0;
@@ -316,8 +308,11 @@ async function synthesizeServerTts(request) {
             firstChunkAt = performance.now();
         }
 
-        if (!audioLength) {
-            audioLength = pcmBytes.length;
+        const audioLength = pcmBytes.length;
+        if (abortController.signal.aborted) throw new Error('Synthesis cancelled');
+        if (!audioLength || audioLength % 2 || !Number.isInteger(sampleRate) || sampleRate < 8000 ||
+            sampleRate > 96000 || (audioLengthHeader && Number(audioLengthHeader) !== audioLength)) {
+            throw new Error('Invalid server PCM');
         }
 
         const synthesisData = { pcmBytes, sampleRate, audioLength, headersAt, firstChunkAt };
@@ -359,7 +354,7 @@ async function synthesizeServerTts(request) {
         logServerDebug(debugEnabled, 'synthesis-error', {
             requestId,
             totalMs: Math.max(0, Math.round(performance.now() - startedAt)),
-            error: error instanceof Error ? error.message : String(error || 'Unknown error'),
+            cancelled: abortController.signal.aborted,
             activeRequests: activeServerSynthesisRequests.size
         });
         throw error;
@@ -732,6 +727,15 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 });
             });
         return true;
+    }
+
+    if (request.action === 'serverTtsStatus') {
+        const tabId = getSenderTabId(sender);
+        if (Number.isInteger(tabId)) {
+            chrome.action.setBadgeText({tabId, text: request.degraded === true ? 'TTS!' : ''}).catch(() => {});
+        }
+        sendResponse({ok: true});
+        return false;
     }
 
     if (request.action === 'synthesizeServerTts') {

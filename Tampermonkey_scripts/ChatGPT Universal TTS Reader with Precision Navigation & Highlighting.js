@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         *** ChatGPT Universal TTS Reader with Precision Navigation & Highlighting (Ignore Content Root)
 // @namespace    http://tampermonkey.net/
-// @version      3.26
+// @version      3.29
 // @description  TTS reader skips designated UI elements under #content-root
 // @author       Your Name (updated by AI)
 // @run-at       document-start
@@ -1004,8 +1004,8 @@
         serverBaseUrl: null,
         currentServerAudio: null,
         serverSentenceCache: new Map(),
-        serverFetchQueue: [],
-        serverFetchInProgress: false,
+        serverEpoch: 0,
+        serverPending: new Map(),
         voices: [],
         currentVoice: null,
         voicePreferencesLoaded: false,
@@ -3647,9 +3647,13 @@
         },
 
         clearCssWordHighlight() {
-            const registry = this.getCssHighlightRegistry();
-            if (registry && typeof registry.delete === 'function') {
-                registry.delete('tts-current-word');
+            try {
+                this.getCssHighlightRegistry()?.delete?.('tts-current-word');
+            } catch {
+                if (!this.warnedHighlightDelete) {
+                    this.warnedHighlightDelete = true;
+                    console.warn('[TTSReader] highlight delete failed');
+                }
             }
             this.currentWordRange = null;
         },
@@ -3758,6 +3762,14 @@
         },
 
         buildSpanWordHighlightData(paraElement) {
+            if (!paraElement || !paraElement.isConnected) return null;
+            // A fast seek can revisit this element before the previous idle callback.
+            const index = this.pendingReverts?.findIndex(item => item.element === paraElement) ?? -1;
+            if (index >= 0) {
+                const [old] = this.pendingReverts.splice(index, 1);
+                this.unwrapWordSpans(paraElement, old.wordSpans);
+                if (!this.pendingReverts.length) this.cancelPendingRevert();
+            }
             const originalHTML = paraElement.innerHTML;
             const wordSpans = [];
             const walker = document.createTreeWalker(paraElement, NodeFilter.SHOW_TEXT, null, false);
@@ -3904,26 +3916,33 @@
         },
 
         deferProcessedParagraphRevert() {
-            const { element, originalHTML, wordSpans, usesCssHighlights } = this.processedParagraph;
-            if (element) {
-                this.pendingReverts.push({ element, originalHTML, wordSpans, usesCssHighlights });
-                this.schedulePendingRevert();
-            }
+            const { element, wordSpans, usesCssHighlights } = this.processedParagraph;
             this.processedParagraph = this.createEmptyProcessedParagraph();
             this.currentWordSpan = null;
             this.clearCssWordHighlight();
+            if (!element?.isConnected || usesCssHighlights || !wordSpans?.length) return;
+
+            // Idle callbacks can be starved throughout a long read. Restore the
+            // oldest spans under pressure instead of leaving wrappers in the page.
+            if (this.pendingReverts.length >= 50) this.drainPendingReverts(8);
+            this.pendingReverts.push({element, wordSpans});
+            this.schedulePendingRevert();
+        },
+
+        drainPendingReverts(limit) {
+            for (const {element, wordSpans} of this.pendingReverts.splice(0, limit)) {
+                if (!element.isConnected || element === this.processedParagraph.element ||
+                    this.prewrappedParagraphs?.has(element)) continue;
+                this.unwrapWordSpans(element, wordSpans);
+            }
         },
 
         schedulePendingRevert() {
-            if (this.pendingRevertId) return;
+            if (this.pendingRevertId != null) return;
             const run = () => {
                 this.pendingRevertId = null;
                 this.pendingRevertUsesIdle = false;
-                if (this.pendingReverts.length === 0) return;
-                const next = this.pendingReverts.shift();
-                if (next && next.element && !next.usesCssHighlights) {
-                    this.unwrapWordSpans(next.element, next.wordSpans);
-                }
+                this.drainPendingReverts(8);
                 if (this.pendingReverts.length > 0) {
                     this.schedulePendingRevert();
                 }
@@ -3939,7 +3958,7 @@
         },
 
         cancelPendingRevert() {
-            if (!this.pendingRevertId) return;
+            if (this.pendingRevertId == null) return;
             if (this.pendingRevertUsesIdle && 'cancelIdleCallback' in window) {
                 cancelIdleCallback(this.pendingRevertId);
             } else {
@@ -3951,12 +3970,7 @@
 
         flushPendingReverts() {
             this.cancelPendingRevert();
-            while (this.pendingReverts.length > 0) {
-                const next = this.pendingReverts.shift();
-                if (next && next.element && !next.usesCssHighlights) {
-                    this.unwrapWordSpans(next.element, next.wordSpans);
-                }
-            }
+            this.drainPendingReverts(this.pendingReverts.length);
         },
 
         updateDiagnosticsPanel() {
@@ -4863,117 +4877,115 @@
         // (See refactor_plan.md section B.1 for the canonical section list.)
         // =============================================================================
 
-        playServerSentence(sentenceText, sentenceIndex, onComplete = null) {
-            if (!sentenceText || !this.serverVoiceEnabled) return;
-            
-            // Check cache first
-            const cacheKey = `${sentenceIndex}:${sentenceText.substring(0, 50)}`;
-            if (this.serverSentenceCache.has(cacheKey)) {
-                const cachedAudio = this.serverSentenceCache.get(cacheKey);
-                this.playServerAudio(cachedAudio, sentenceIndex, onComplete);
-                return;
-            }
-            
-            // Fetch from server
-            this.fetchServerAudio(sentenceText, sentenceIndex, (audioUrl) => {
-                if (audioUrl) {
-                    // Cache the audio URL
-                    if (this.serverSentenceCache.size >= this.CONFIG.SERVER_VOICE_MAX_CACHE_SIZE) {
-                        // Remove oldest entry if cache is full
-                        const firstKey = this.serverSentenceCache.keys().next().value;
-                        this.serverSentenceCache.delete(firstKey);
-                    }
-                    this.serverSentenceCache.set(cacheKey, audioUrl);
-                    
-                    // Play the audio
-                    this.playServerAudio(audioUrl, sentenceIndex, onComplete);
-                    
-                    // PROACTIVE FETCHING: Start fetching sentences N+1 and N+2 immediately
-                    this.proactiveFetchNextSentences(sentenceIndex);
-                } else if (onComplete) {
-                    onComplete();
-                }
-            });
+        serverAudioKey(text, index) {
+            return JSON.stringify([this.serverEpoch, index, text, this.CONFIG.SERVER_VOICE_URL,
+                this.currentVoice?.voiceURI, this.CONFIG.VOICE_PREFERENCES?.preferredVoice, this.CONFIG.SPEECH_RATE]);
         },
 
-        playServerAudio(audioUrl, sentenceIndex, onComplete) {
-            if (this.currentServerAudio) {
-                this.currentServerAudio.pause();
-                this.currentServerAudio = null;
+        clearServerPlayback() {
+            this.serverEpoch++;
+            this.serverAttempt = this.serverRetry = null;
+            const audio = this.currentServerAudio;
+            this.currentServerAudio = null;
+            if (audio) {
+                audio.onplay = audio.onended = audio.onerror = null;
+                audio.pause();
             }
-            
-            const audio = new Audio(audioUrl);
+            for (const pending of this.serverPending.values()) pending.controller.abort();
+            this.serverPending.clear();
+            this.serverSentenceCache.clear();
+        },
+
+        async fetchServerAudio(text, index) {
+            const endpoint = this.CONFIG.SERVER_VOICE_URL;
+            if (!this.serverVoiceEnabled || endpoint === 'https://api.example.com/tts') {
+                throw new Error('Server voice unavailable');
+            }
+            const key = this.serverAudioKey(text, index);
+            if (this.serverSentenceCache.has(key)) return this.serverSentenceCache.get(key);
+            if (this.serverPending.has(key)) return this.serverPending.get(key).promise;
+            const url = new URL(endpoint);
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 12000);
+            url.searchParams.set('text', text);
+            url.searchParams.set('index', index);
+            const promise = fetch(url, {signal:controller.signal}).then(async response => {
+                if (!response.ok) throw new Error('Server speech unavailable');
+                const {audioUrl} = await response.json();
+                if (controller.signal.aborted || key !== this.serverAudioKey(text, index) ||
+                    typeof audioUrl !== 'string' || !audioUrl.trim()) throw new Error('Invalid server audio');
+                if (this.serverSentenceCache.size >= this.CONFIG.SERVER_VOICE_MAX_CACHE_SIZE) {
+                    this.serverSentenceCache.delete(this.serverSentenceCache.keys().next().value);
+                }
+                this.serverSentenceCache.set(key, audioUrl);
+                return audioUrl;
+            }).finally(() => {
+                clearTimeout(timer);
+                this.serverPending.delete(key);
+            });
+            this.serverPending.set(key, {controller, promise});
+            return promise;
+        },
+
+        async playServerSentence(text, index, onComplete, failures = 0) {
+            if (!text || !this.serverVoiceEnabled || !this.continuousReadingActive) return;
+            if (this.serverAttempt) this.clearServerPlayback();
+            const para = this.paragraphsList[this.currentParagraphIndex];
+            const attempt = {text, index, onComplete, failures, path:location.pathname,
+                element:para?.element, paragraphText:para?.text, paragraphIndex:this.currentParagraphIndex};
+            this.serverAttempt = attempt;
+            const key = this.serverAudioKey(text, index);
+            try {
+                const url = await this.fetchServerAudio(text, index);
+                if (this.serverAttempt !== attempt || !this.continuousReadingActive) return;
+                if (!this.serverVoiceEnabled || key !== this.serverAudioKey(text, index)) return this.stopTTS(false);
+                this.playServerAudio(url, attempt);
+            } catch {
+                this.failServerPlayback(attempt);
+            }
+        },
+
+        failServerPlayback(attempt) {
+            if (this.serverAttempt !== attempt) return;
+            this.stopTTS(false);
+            const failures = attempt.failures + 1;
+            const delay = failures < 2 ? 0 : Math.min(30, 2 ** (failures - 2));
+            this.serverRetry = {...attempt, failures, retryAt:Date.now() + delay * 1000};
+            const status = failures >= 3 ? 'Server speech repeatedly failed.' : 'Server speech stopped.';
+            this.showNotification(status + ' Use Pause/Resume' + (delay ? ' in ' + delay + 's' : '') + ' to retry.');
+        },
+
+        retryServerPlayback() {
+            const retry = this.serverRetry;
+            if (Date.now() < retry.retryAt) return this.showNotification('Wait before retrying server speech.');
+            const para = this.paragraphsList[retry.paragraphIndex];
+            if (!this.serverVoiceEnabled || location.pathname !== retry.path || !retry.element?.isConnected ||
+                para?.element !== retry.element || para.text !== retry.paragraphText) {
+                this.serverRetry = null;
+                return this.showNotification('Text changed. Select the sentence again.');
+            }
+            this.serverRetry = null;
+            this.continuousReadingActive = true;
+            this.currentParagraphIndex = retry.paragraphIndex;
+            this.playServerSentence(retry.text, retry.index, retry.onComplete, retry.failures);
+        },
+
+        playServerAudio(url, attempt) {
+            const audio = new Audio(url);
             this.currentServerAudio = audio;
-            
             audio.onplay = () => {
+                if (this.serverAttempt !== attempt) return;
                 this.ttsActive = true;
                 this.isPaused = false;
             };
-            
             audio.onended = () => {
+                if (this.serverAttempt !== attempt || !this.continuousReadingActive) return;
+                this.serverAttempt = this.currentServerAudio = null;
                 this.ttsActive = false;
-                this.currentServerAudio = null;
-                if (onComplete) onComplete();
+                attempt.onComplete?.();
             };
-            
-            audio.onerror = (e) => {
-                console.error('Server audio error:', e);
-                this.ttsActive = false;
-                this.currentServerAudio = null;
-                if (onComplete) onComplete();
-            };
-            
-            audio.play().catch(e => {
-                console.error('Failed to play server audio:', e);
-                if (onComplete) onComplete();
-            });
-        },
-
-        fetchServerAudio(text, index, callback) {
-            // This is a placeholder - implement actual server fetching logic
-            // You would make an API call to your TTS server here
-            const url = `${this.CONFIG.SERVER_VOICE_URL}?text=${encodeURIComponent(text)}&index=${index}`;
-            
-            fetch(url)
-                .then(response => response.json())
-                .then(data => {
-                    if (data.audioUrl) {
-                        callback(data.audioUrl);
-                    } else {
-                        callback(null);
-                    }
-                })
-                .catch(error => {
-                    console.error('Server TTS fetch error:', error);
-                    callback(null);
-                });
-        },
-
-        proactiveFetchNextSentences(currentIndex) {
-            if (!this.CONFIG.SERVER_PRECACHE_ENABLED) return;
-            
-            // Fetch sentences N+1 and N+2 proactively
-            for (let offset = 1; offset <= 2; offset++) {
-                const nextIndex = currentIndex + offset;
-                if (nextIndex < this.paragraphsList.length) {
-                    const nextPara = this.paragraphsList[nextIndex];
-                    if (nextPara && nextPara.text) {
-                        const cacheKey = `${nextIndex}:${nextPara.text.substring(0, 50)}`;
-                        if (!this.serverSentenceCache.has(cacheKey)) {
-                            // Fetch in background without blocking
-                            this.fetchServerAudio(nextPara.text, nextIndex, (audioUrl) => {
-                                if (audioUrl) {
-                                    if (this.serverSentenceCache.size >= this.CONFIG.SERVER_VOICE_MAX_CACHE_SIZE) {
-                                        const firstKey = this.serverSentenceCache.keys().next().value;
-                                        this.serverSentenceCache.delete(firstKey);
-                                    }
-                                    this.serverSentenceCache.set(cacheKey, audioUrl);
-                                }
-                            });
-                        }
-                    }
-                }
-            }
+            audio.onerror = () => this.failServerPlayback(attempt);
+            audio.play().catch(() => this.failServerPlayback(attempt));
         },
 
         startServerPlaybackFromParagraph(paragraphIndex) {
@@ -4999,98 +5011,26 @@
             if (this.pointerLoopId) cancelAnimationFrame(this.pointerLoopId);
             this.updatePointerArrow();
             
-            // PREFETCH: Fetch first 3 sentences before playback begins
-            this.prefetchParagraphSentences(para.text, paragraphIndex, () => {
-                // Start playing the first sentence immediately from cache
-                this.playFirstSentenceFromCache(textToRead, paragraphIndex);
-            });
-        },
-
-        prefetchParagraphSentences(paragraphText, paragraphIndex, onComplete) {
-            if (!this.CONFIG.SERVER_PRECACHE_ENABLED) {
-                onComplete();
-                return;
-            }
-            
-            // Split paragraph into sentences (simple split - you may want to improve this)
-            const sentences = paragraphText.match(/[^.!?]+[.!?]+/g) || [paragraphText];
-            const prefetchCount = Math.min(sentences.length, this.CONFIG.SERVER_VOICE_PREFETCH_SENTENCES);
-            
-            let pendingFetches = 0;
-            const fetchComplete = () => {
-                pendingFetches--;
-                if (pendingFetches === 0 && onComplete) {
-                    onComplete();
-                }
-            };
-            
-            // Prefetch first N sentences
-            for (let i = 0; i < prefetchCount; i++) {
-                const sentence = sentences[i].trim();
-                if (!sentence) continue;
-                
-                const cacheKey = `${paragraphIndex}-${i}:${sentence.substring(0, 50)}`;
-                if (!this.serverSentenceCache.has(cacheKey)) {
-                    pendingFetches++;
-                    this.fetchServerAudio(sentence, `${paragraphIndex}-${i}`, (audioUrl) => {
-                        if (audioUrl) {
-                            if (this.serverSentenceCache.size >= this.CONFIG.SERVER_VOICE_MAX_CACHE_SIZE) {
-                                const firstKey = this.serverSentenceCache.keys().next().value;
-                                this.serverSentenceCache.delete(firstKey);
-                            }
-                            this.serverSentenceCache.set(cacheKey, audioUrl);
-                        }
-                        fetchComplete();
-                    });
-                }
-            }
-            
-            // If nothing to fetch, complete immediately
-            if (pendingFetches === 0 && onComplete) {
-                onComplete();
-            }
-        },
-
-        playFirstSentenceFromCache(paragraphText, paragraphIndex) {
-            const sentences = paragraphText.match(/[^.!?]+[.!?]+/g) || [paragraphText];
-            const firstSentence = sentences[0].trim();
-            
-            if (!firstSentence) return;
-            
-            const cacheKey = `${paragraphIndex}-0:${firstSentence.substring(0, 50)}`;
-            const cachedAudio = this.serverSentenceCache.get(cacheKey);
-            
-            if (cachedAudio) {
-                // Play immediately from cache - no fetch wait
-                this.playServerAudio(cachedAudio, `${paragraphIndex}-0`, () => {
-                    // Continue with next sentences or move to next paragraph
-                    this.continueServerPlayback(paragraphIndex, 1);
-                });
-            } else {
-                // Fallback: fetch and play
-                this.playServerSentence(firstSentence, `${paragraphIndex}-0`, () => {
-                    this.continueServerPlayback(paragraphIndex, 1);
-                });
-            }
+            this.continueServerPlayback(paragraphIndex, 0);
         },
 
         continueServerPlayback(paragraphIndex, sentenceIndex) {
+            if (!this.continuousReadingActive || !this.serverVoiceEnabled) return;
             const para = this.paragraphsList[paragraphIndex];
-            if (!para || !para.text) return;
-            
-            const sentences = para.text.match(/[^.!?]+[.!?]+/g) || [para.text];
-            
+            if (!para) return this.stopTTS(false);
+            const sentences = para.text.match(/[^.!?]+[.!?]*|[.!?]+/g)?.map(s => s.trim()).filter(Boolean) || [];
             if (sentenceIndex < sentences.length) {
-                // Play next sentence in same paragraph
-                const sentence = sentences[sentenceIndex].trim();
-                if (sentence) {
-                    this.playServerSentence(sentence, `${paragraphIndex}-${sentenceIndex}`, () => {
-                        this.continueServerPlayback(paragraphIndex, sentenceIndex + 1);
-                    });
-                    return;
+                this.playServerSentence(sentences[sentenceIndex], paragraphIndex + '-' + sentenceIndex,
+                    () => this.continueServerPlayback(paragraphIndex, sentenceIndex + 1));
+                if (this.CONFIG.SERVER_PRECACHE_ENABLED) {
+                    const limit = Math.min(sentences.length, sentenceIndex + this.CONFIG.SERVER_VOICE_PREFETCH_SENTENCES);
+                    for (let i = sentenceIndex + 1; i < limit; i++) {
+                        this.fetchServerAudio(sentences[i], paragraphIndex + '-' + i).catch(() => {});
+                    }
                 }
+                return;
             }
-            
+
             // Move to next paragraph
             const nextParagraphIndex = paragraphIndex + 1;
             if (nextParagraphIndex < this.paragraphsList.length) {
@@ -5146,6 +5086,7 @@
         },
 
         stopTTS(notify = true) {
+            this.clearServerPlayback();
             this.clearReplyStream();
             this.nextAutoRead = null;
             this.ttsActive = false;
@@ -5196,6 +5137,18 @@
 
         // ... (pauseResumeTTS, navigate, startReadingOnClick, setupEventListeners are unchanged) ...
         pauseResumeTTS() {
+            if (this.serverRetry && !this.continuousReadingActive) return this.retryServerPlayback();
+            if (this.currentServerAudio) {
+                const attempt = this.serverAttempt;
+                if (this.isPaused) {
+                    this.currentServerAudio.play().catch(() => this.failServerPlayback(attempt));
+                } else {
+                    this.currentServerAudio.pause();
+                    this.isPaused = true;
+                    this.ttsActive = false;
+                }
+                return;
+            }
             if (!this.speechSynthesis.speaking && !this.isPaused) return;
             if (this.isPaused) {
                 this.speechSynthesis.resume();

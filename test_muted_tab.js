@@ -34,6 +34,11 @@ Object.assign(reader,{
 reader.enqueueParagraph(0);
 assert.equal(queued.length,1);
 const muted = queued[0];
+// A browser can supply neither callback. Until a real event arrives the
+// utterance stays pending, and no timeout can certify its completion.
+assert.equal(muted.__tmxStarted,false);
+assert.equal(reader.continuousReadingActive,true);
+assert.equal(events.includes('advance'),false);
 muted.onend(); // no start, as a muted tab reports it
 assert.equal(events.includes('advance'),false,'an unheard sentence is not advanced past');
 assert.ok(events.includes('utterance-ended-unstarted'));
