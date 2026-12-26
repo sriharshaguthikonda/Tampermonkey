@@ -524,6 +524,45 @@ async function verifyDiagnostics(a, profile) {
     assert.deepEqual(await download(),[]);
     console.log('PASS scoped playback diagnostic download, anonymous labels and clear');
 }
+async function delayedReverts(a) {
+    const page = await a.context.newPage();
+    try {
+        await page.evaluate(()=>{window.__TTSNS={TTSReader:{},helpers:{}};});
+        for (const name of ['60-highlight','65-prewrap']) {
+            await page.addScriptTag({path:path.join(__dirname,'../edge-extension/modules/'+name+'.js')});
+        }
+        const result = await page.evaluate(()=>{
+            const r=window.__TTSNS.TTSReader, idle=new Map();
+            let next=0, clicks=0, peak=0;
+            window.requestIdleCallback=fn=>{idle.set(++next,fn);return next;};
+            window.cancelIdleCallback=id=>idle.delete(id);
+            Object.assign(r,{CONFIG:{},pendingReverts:[],prewrappedParagraphs:new Map(),
+                processedParagraph:r.createEmptyProcessedParagraph(),cleanTextForTTS:text=>text});
+            for(let i=0;i<1000;i++) {
+                const p=document.createElement('p');
+                p.innerHTML='Text <a>linked word</a>';
+                document.body.append(p);
+                p.querySelector('a').addEventListener('click',()=>clicks++);
+                r.processedParagraph=r.buildSpanWordHighlightData(p);
+                r.deferProcessedParagraphRevert();
+                peak=Math.max(peak,r.pendingReverts.length);
+            }
+            const last=document.body.lastElementChild;
+            last.querySelector('a span').textContent='changed';
+            r.processedParagraph=r.buildSpanWordHighlightData(last);
+            r.flushPendingReverts();
+            const retained=r.processedParagraph.wordSpans.every(span=>span.isConnected);
+            r.clearHighlights=()=>{};
+            r.revertParagraph();
+            for(const a of document.querySelectorAll('a')) a.click();
+            return {peak,retained,clicks,text:last.textContent,left:r.pendingReverts.length,
+                idle:idle.size,wrapped:document.querySelectorAll('[data-tts-word]').length};
+        });
+        assert.deepEqual(result,{peak:50,retained:true,clicks:1000,text:'Text changed word',left:0,idle:0,wrapped:0});
+        console.log('PASS 1000 deferred reversions, text edits, active highlight and live link listeners');
+    } finally { await page.close(); }
+}
+
 async function suspendedLookahead(a) {
     const page = await a.context.newPage();
     try {
@@ -605,6 +644,7 @@ async function main() {
     }
     console.log('PASS Edge host registration, merge, scoped uninstall, two profiles and defaults');
     if (process.env.TTS_WORKER_TEST==='only') return serviceWorkerRestart(a,b);
+    await delayedReverts(a);
     await suspendedLookahead(a);
     await failedServerReply(a,b);
     if (process.env.TTS_STREAM_ONLY) {
