@@ -29,12 +29,6 @@ a923b82 Prioritize extension changes before Tampermonkey scripts
 0cc3bab fix(bg): guard getSettings sendResponse against closed port
 215d332 fix(tts): sanitize HTML on paragraph revert to block XSS
 
-### Model Summary
-(TODO: fill after compaction — 8–12 bullets)
-
-### Handoff Context (paste into next session)
-(TODO: fill after compaction — 10–20 lines of concrete resume instructions)
-
 ---
 ---
 
@@ -62,12 +56,6 @@ a923b82 Prioritize extension changes before Tampermonkey scripts
 9ad8b0e refactor(content.js): add section banners for navigability
 b7c74a1 auto read new messages fix
 e487259 Add configurable skip words for TTS start
-
-### Model Summary
-(TODO: fill after compaction — 8–12 bullets)
-
-### Handoff Context (paste into next session)
-(TODO: fill after compaction — 10–20 lines of concrete resume instructions)
 
 ---
 ---
@@ -98,12 +86,6 @@ e487259 Add configurable skip words for TTS start
 b7c74a1 auto read new messages fix
 e487259 Add configurable skip words for TTS start
 
-### Model Summary
-(TODO: fill after compaction — 8–12 bullets)
-
-### Handoff Context (paste into next session)
-(TODO: fill after compaction — 10–20 lines of concrete resume instructions)
-
 ---
 ---
 
@@ -133,12 +115,6 @@ e487259 Add configurable skip words for TTS start
 5585623 refactor(userscript): add section banners for navigability
 9ad8b0e refactor(content.js): add section banners for navigability
 b7c74a1 auto read new messages fix
-
-### Model Summary
-(TODO: fill after compaction — 8–12 bullets)
-
-### Handoff Context (paste into next session)
-(TODO: fill after compaction — 10–20 lines of concrete resume instructions)
 
 ---
 
