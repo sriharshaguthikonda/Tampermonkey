@@ -192,6 +192,7 @@ async function streamFixture(a,server=false) {
     await page.goto(url);
     const read=(action='view')=>a.worker.evaluate(async ({url,action})=>{
         const [tab]=await chrome.tabs.query({url});
+        if (action==='badge') return chrome.action.getBadgeText({tabId:tab.id});
         const [result]=await chrome.scripting.executeScript({target:{tabId:tab.id},args:[action],func:action=>{
             const r=window.__TTSNS?.TTSReader;
             if (r?.channel?.health!=='online') return null;
@@ -203,9 +204,12 @@ async function streamFixture(a,server=false) {
                 if (action==='server') {
                     r.getSelectedServerVoiceId=()=>'fixture';
                     // Three seconds of silence once the three-turn phase asks for it.
+                    const send=r.sendRuntimeMessageAsync.bind(r);
                     r.sendRuntimeMessageAsync=async message=>{
+                        if (message.action==='serverTtsStatus') return send(message);
                         if (message.action!=='synthesizeServerTts') return {ok:true};
                         r.testAudio.push(message.text);
+                        if (r.testFail && message.text==='Second sentence.') return {ok:false};
                         return {ok:true,pcmBase64:btoa('\0'.repeat(r.testPcmBytes||3200)),sampleRate:16000};
                     };
                 }
@@ -232,10 +236,20 @@ async function streamFixture(a,server=false) {
                 r.CONFIG.LOOP_ON_END=action==='follow';
                 if (action==='follow') {r.testAudio=[];r.testRequests=0;r.testPcmBytes=96000;}
             }
+            if (action==='failServer') {
+                r.testFail=true;
+                r.testStarts=[];
+                const original=r.scheduleServerWordHighlights;
+                r.scheduleServerWordHighlights=function(text,...args) {
+                    r.testStarts.push(text);
+                    return original.call(this,text,...args);
+                };
+            }
+            if (action==='recover') r.testFail=false;
             if (action==='mute') r.testMuted=true;
             if (action==='unmute') r.testMuted=false;
             if (action==='play') r.startReadingFromTop();
-            return {log:r.testAudio,active:!!r.channel.grant,when:r.channel.when,requests:r.testRequests,
+            return {log:r.testAudio,starts:r.testStarts,active:!!r.channel.grant,when:r.channel.when,requests:r.testRequests,
                 pending:!!r.channel.pending,partial:!!r.channel.pending?.earlyId,status:r.getAuditState(),
                 auto:r.CONFIG.AUTO_READ_NEW_MESSAGES,loop:r.CONFIG.LOOP_ON_END,
                 cursor:r.replyStream?{index:r.replyStream.cursor.index,start:r.replyStream.cursor.start}:null};
@@ -346,6 +360,49 @@ async function streamedReply(a,server=false) {
     assert.deepEqual((await read()).log,['Follow one','Follow one','Follow three','Next.','And a fra']);
     console.log('PASS same-tab A -> B -> C, identical replies, early handoff while generating, node replacement and no extra loops',server?'(Web Audio)':'(browser)');
     await page.close();
+}
+
+// A failed stream must release its grant and keep the exact sentence for another profile's Resume.
+async function failedServerReply(a,b) {
+    const {page,read,until}=await streamFixture(a,true);
+    await until(()=>true);
+    await read('server');
+    await read('failServer');
+    await page.locator('[data-oracle="composer"]').press('Enter');
+    await page.locator('[data-oracle="composerForm"]').evaluate(form=>{
+        const button=document.createElement('button');
+        button.type='button'; button.id='server-generating';
+        button.setAttribute('aria-label','Stop'); form.append(button);
+    });
+    await page.evaluate(()=>document.querySelector('main').insertAdjacentHTML('beforeend',
+        '<article data-turn-key="failed-server"><div data-content-search-unit-key="failed-server:0:user">Q</div>'+
+        '<div data-content-search-unit-key="failed-server:2:assistant"><div data-markdown-text-style="assistant-message">'+
+        '<p>First sentence. Second sentence. Last</p></div></div></article>'));
+    const failed=await until(s=>s.log.length>=2 && !s.active);
+    assert.deepEqual(failed.starts,['First sentence.']);
+    await page.locator('#server-generating').evaluate(button=>button.remove());
+    await delay(800);
+    assert.deepEqual((await read()).log,['First sentence.','Second sentence.']);
+    const entry=b.ui.locator('#ttsp li').filter({hasText:'Stream fixture'});
+    const retry=()=>entry.getByText('Resume',{exact:true}).click();
+    await retry();
+    await until(s=>s.log.length===3 && !s.active);
+    await retry(); // too early
+    await delay(350);
+    assert.equal((await read()).log.length,3);
+    await delay(800);
+    await retry();
+    await until(s=>s.log.length===4 && !s.active);
+    assert.equal(await read('badge'),'TTS!');
+    await read('recover');
+    await delay(2100);
+    await retry();
+    const recovered=await until(s=>s.starts.length>=3 && !s.active);
+    assert.deepEqual(recovered.starts,['First sentence.','Second sentence.','Last']);
+    assert.deepEqual(recovered.log,['First sentence.',...Array(4).fill('Second sentence.'),'Last']);
+    assert.equal(await read('badge'),'');
+    await page.close();
+    console.log('PASS failed Web Audio sentence stays stopped until cross-profile Resume at its offset');
 }
 
 // Chromium ends every utterance normally, without a start, in a tab the user muted.
@@ -467,6 +524,62 @@ async function verifyDiagnostics(a, profile) {
     assert.deepEqual(await download(),[]);
     console.log('PASS scoped playback diagnostic download, anonymous labels and clear');
 }
+async function suspendedLookahead(a) {
+    const page = await a.context.newPage();
+    try {
+        await page.evaluate(()=>{window.__TTSNS={TTSReader:{},helpers:{}};});
+        for (const name of ['35-server-tts','70-auto-read']) {
+            await page.addScriptTag({path:path.join(__dirname,'../edge-extension/modules/'+name+'.js')});
+        }
+        for (const cancel of [false,true]) {
+            const result = await page.evaluate(async cancel=>{
+                const r=window.__TTSNS.TTSReader;
+                const ctx=new AudioContext();
+                const analyser=ctx.createAnalyser(), mute=ctx.createGain();
+                mute.gain.value=0;
+                analyser.connect(mute).connect(ctx.destination);
+                const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+                const state={sentences:[{text:'A',startOffset:0},{text:'B',startOffset:2}],
+                    playbackSessionId:1,paragraphIndex:0};
+                const noop=()=>{};
+                let completions=0;
+                Object.assign(r,{CONFIG:{},serverAudioContext:ctx,serverAudioGainNode:analyser,
+                    getSelectedServerVoiceId:()=>'',getSafeServerSpeed:()=>1,serverPlaybackState:state,
+                    serverPreparedAudioElements:new Map(),playbackSessionId:1,continuousReadingActive:true,
+                    updateDiagnosticsPanel:noop,logPlaybackGuardEvent:noop,scheduleServerWordHighlights:noop,
+                    ensureServerAudioGraph:()=>ctx,
+                    async getOrPrepareServerSentenceAudioElement(_,i) {
+                        const audioBuffer=ctx.createBuffer(1,Math.round(ctx.sampleRate*0.3),ctx.sampleRate);
+                        audioBuffer.getChannelData(0).fill(i===0 ? 0.25 : 0.5);
+                        return {audioBuffer,payload:{}};
+                    },
+                    onServerParagraphComplete(){completions++;}
+                });
+                try {
+                    await r.playServerSentence(state,0);
+                    await wait(40);
+                    await r.pauseServerAudioPlayback();
+                    const before=ctx.currentTime, queued=!!r.scheduledNextSource;
+                    if(cancel) r.cancelScheduledNext();
+                    await wait(700);
+                    const frozen=ctx.currentTime===before;
+                    await r.resumeServerAudioPlayback();
+                    const heard=[], samples=new Float32Array(analyser.fftSize);
+                    for(let i=0; i<100 && !completions; i++) {
+                        await wait(20);
+                        analyser.getFloatTimeDomainData(samples);
+                        const level=Math.max(...samples);
+                        if(level && level!==heard.at(-1)) heard.push(level);
+                    }
+                    return {queued,frozen,heard,completions};
+                } finally { await ctx.close(); }
+            },cancel);
+            assert.deepEqual(result,{queued:true,frozen:true,heard:[0.25,0.5],completions:1});
+        }
+        console.log('PASS suspended Web Audio clock, scheduled and reactive playback with muted output');
+    } finally { await page.close(); }
+}
+
 async function main() {
     prepare();
     const a=await open('prod','options.html');
@@ -492,6 +605,8 @@ async function main() {
     }
     console.log('PASS Edge host registration, merge, scoped uninstall, two profiles and defaults');
     if (process.env.TTS_WORKER_TEST==='only') return serviceWorkerRestart(a,b);
+    await suspendedLookahead(a);
+    await failedServerReply(a,b);
     if (process.env.TTS_STREAM_ONLY) {
         await streamedReply(a);
         await mutedTab(a);

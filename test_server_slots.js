@@ -20,6 +20,7 @@ const sandbox = {
     const onAbort = () => reject(new Error('aborted'));
     if (opts.signal && opts.signal.aborted) return onAbort();
     if (opts.signal) opts.signal.addEventListener('abort', onAbort, { once: true });
+    call.httpError = () => resolve({ok:false,status:503});
     call.ok = (n) => resolve(pcm(n)); call.fail = (e) => reject(new Error(e));
   })
 };
@@ -91,6 +92,23 @@ async function main() {
   [...timers][0]();
   await assert.rejects(timeout, /aborted/);
   expectState(0, 0, 0, 10, 10);
+  // Empty or truncated PCM must never become a successful cache hit.
+  for (const bytes of [0, 3]) {
+    const bad = req('retry same text', 'bad' + bytes);
+    await flush();
+    calls.at(-1).ok(bytes);
+    await assert.rejects(bad, /Invalid server PCM/);
+  }
+  const good = req('retry same text', 'good');
+  await flush();
+  calls.at(-1).ok(4);
+  assert.equal((await good).audioLength, 4);
+  expectState(0, 0, 0, 13, 13);
+  const http = req('unavailable', 'http');
+  await flush();
+  calls.at(-1).httpError();
+  await assert.rejects(http, /503/);
+  expectState(0, 0, 0, 14, 14);
 }
 const guard = setTimeout(() => { console.error('FAIL: stalled — slot capacity never recovered (bounded 8000ms)'); process.exit(1); }, 8000);
 Promise.resolve().then(main).then(() => { clearTimeout(guard); console.log('PASS: server synthesis slots'); })

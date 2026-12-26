@@ -127,13 +127,20 @@
             } else if (ref) {
                 r.refreshParagraphsIfNeeded(true);
                 const node = ref.node;
-                if (node && !node.isConnected) return this.halt(false);
+                if (node && !node.isConnected) return this.halt(false, ref.resume);
                 let pos = ref.resume || (node && r.resolveAutoReadStartForMessage(node));
                 if (node && (ref.resume || m.item.paragraph || m.item.offset)) {
                     const para = r.getAssistantParagraphs(node)[m.item.paragraph];
                     if (para) pos = {paragraphIndex:r.paragraphsList.indexOf(para),startCharIndex:m.item.offset};
                 }
-                if (!pos || !r.paragraphsList[pos.paragraphIndex]) return this.halt(false);
+                if (ref.resume?.failed) {
+                    // Keep text and DOM identity in this document. Only numeric offsets cross profiles.
+                    const para = node ? r.getAssistantParagraphs(node)[m.item.paragraph] :
+                        r.paragraphsList.find(p => p.element === ref.resume.element);
+                    if (!r.canRetryServerSentence(ref.resume, para, node)) return this.halt(false, ref.resume);
+                    pos = {paragraphIndex:r.paragraphsList.indexOf(para),startCharIndex:ref.resume.startCharIndex};
+                }
+                if (!pos || !r.paragraphsList[pos.paragraphIndex]) return this.halt(false, ref.resume);
                 if (node) {
                     const initial = r.resolveAutoReadStartForMessage(node) || pos;
                     r.setActiveAutoReadScope(node,initial.paragraphIndex,initial.startCharIndex);
@@ -201,6 +208,7 @@
             const ack = {op:'stopped',token:grant.token,natural,loop,
                 paragraph:Math.max(0,ref?.node ? r.getAssistantParagraphs(ref.node).indexOf(paragraph) : pos.paragraphIndex),
                 offset:Math.max(0,pos.startCharIndex || 0)};
+            if (pos.failed) ack.failed = true;
             const context = this.chime;
             this.chime = null;
             if (context) context.close().catch(()=>{});
