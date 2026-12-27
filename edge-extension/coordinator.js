@@ -3,7 +3,7 @@ import {recordSpeechEvent, speechEvents, clearSpeechEvents} from './speech-event
 const HOST = 'com.chatgptttsreader.coordinator';
 const pages = new Map(), panels = new Set();
 let native, profile, independent, health = 'Connecting', state, epoch, seq = 0;
-let retry, attempts = 0;
+let retry, attempts = 0, changingMode = false;
 const initialized = chrome.storage.local.get(['readerProfileId','independentSpeech']).then(async saved => {
     profile = saved.readerProfileId || crypto.randomUUID();
     independent = !!saved.independentSpeech;
@@ -156,9 +156,19 @@ chrome.runtime.onConnect.addListener(port => {
             if (m.op === 'clearEvents') clearSpeechEvents();
             if (m.op === 'retry') { attempts=0; clearTimeout(retry); connect(); }
             if (m.op === 'independent' && typeof m.enabled === 'boolean') {
-                if (state?.active?.profile === profile || state?.blocked) return status();
-                independent = m.enabled;
-                await chrome.storage.local.set({ independentSpeech:independent });
+                if (changingMode || state?.active?.profile === profile || state?.blocked) {
+                    return post(port, {op:'independentSaved', ok:false});
+                }
+                changingMode = true;
+                try {
+                    await chrome.storage.local.set({independentSpeech:m.enabled});
+                    independent = m.enabled;
+                } catch {
+                    return post(port, {op:'independentSaved', ok:false});
+                } finally {
+                    changingMode = false;
+                }
+                post(port, {op:'independentSaved', ok:true});
                 lost(independent ? 'Independent playback' : 'Connecting');
                 connect();
             }

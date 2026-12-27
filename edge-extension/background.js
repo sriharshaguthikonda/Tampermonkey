@@ -591,17 +591,24 @@ function getPlaybackLockSnapshot() {
     };
 }
 
-// Initialize extension
+// All extension contexts share one sync item. Only this worker merges and
+// writes it, including installation and imports.
+import './profile.js';
+const { writeProfiles } = globalThis.__TTSProfile;
 chrome.runtime.onInstalled.addListener(() => {
-    chrome.storage.sync.get(null, (items) => {
-        const settingsByProfile = buildMergedProfiles(items || {});
-        chrome.storage.sync.set({ [SETTINGS_STORAGE_KEY]: settingsByProfile });
+    writeProfiles(buildMergedProfiles, ok => {
+        if (!ok) console.warn('TTS settings initialization failed. Existing preferences were retained.');
     });
 });
 
 // Handle messages from content scripts or popup
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (!request || !request.action) return false;
+
+    if (request.action === 'saveProfiles') {
+        writeProfiles(request.patches, ok => sendResponse({ok}));
+        return true;
+    }
 
     if (request.action === 'devReload') {
         // Unpacked (dev) installs only: store installs carry update_url.

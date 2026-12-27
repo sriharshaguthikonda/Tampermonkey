@@ -38,8 +38,10 @@ function makeRuntime(initialSync = {}) {
     window.HTMLAnchorElement.prototype.click = function () {
         exportedFilename = this.download;
     };
+    let broadcast;
     window.chrome = {
         storage: {
+            onChanged: { addListener(fn) { broadcast = fn; } },
             sync: {
                 get(query, callback) {
                     callback(getWithDefaults(syncStore, query));
@@ -63,6 +65,12 @@ function makeRuntime(initialSync = {}) {
     };
 
     window.eval(profileSource);
+    window.chrome.runtime = {
+        sendMessage(request, callback) {
+            if (request.action !== 'saveProfiles') return callback({});
+            window.__TTSProfile.writeProfiles(request.patches, ok => callback({ok}));
+        }
+    };
     window.eval(optionsSource);
     window.document.dispatchEvent(new window.Event('DOMContentLoaded'));
 
@@ -70,6 +78,7 @@ function makeRuntime(initialSync = {}) {
         dom,
         window,
         syncStore,
+        broadcast: () => broadcast({settingsByProfile:{}}, "sync"),
         syncSets,
         getExportedBlob: () => exportedBlob,
         getExportedFilename: () => exportedFilename
@@ -182,16 +191,129 @@ function testSaveTargetsOriginalProfileAndReportsFailure() {
     assert.strictEqual(syncStore.settingsByProfile.local.speechRate,2.5);
     sync.get = get;
     sync.set = (_,done) => {
-        window.chrome.runtime={lastError:{message:'synthetic write failure'}};
+        window.chrome.runtime.lastError={message:'synthetic write failure'};
         done();
-        window.chrome.runtime={};
+        delete window.chrome.runtime.lastError;
     };
+    field('speechRate').value='3.5';
     field('saveBtn').click();
     assert.match(field('saveBtn').textContent,/fail|error|retry/i);
     runtime.dom.window.close();
 }
 
+function testNewerEditBeforeOlderWriteCompletionNeverFlashesSaved() {
+    const runtime = makeRuntime({settingsByProfile:{chatgpt:{speechRate:1}}});
+    const {window,syncStore} = runtime;
+    const field = n => window.document.getElementById(n);
+    const btn = field('saveBtn');
+    const held = [];
+    window.chrome.storage.sync.set = (items,done) => held.push({items,done});
+    const edit = v => { field('speechRate').value = v;
+        field('speechRate').dispatchEvent(new window.Event('input')); btn.click(); };
+    edit('2'); edit('3');
+    assert.strictEqual(held.length,1);
+    assert.doesNotMatch(btn.textContent,/saved/i);
+    Object.assign(syncStore.settingsByProfile.chatgpt,held[0].items.settingsByProfile.chatgpt);
+    held[0].done();
+    assert.strictEqual(held.length,2);
+    assert.doesNotMatch(btn.textContent,/saved/i);
+    Object.assign(syncStore.settingsByProfile.chatgpt,held[1].items.settingsByProfile.chatgpt);
+    held[1].done();
+    assert.strictEqual(syncStore.settingsByProfile.chatgpt.speechRate,3);
+    assert.strictEqual(btn.textContent,'Saved');
+    runtime.dom.window.close();
+}
+
+async function testFailedDraftSurvivesProfileSwitch() {
+    const runtime = makeRuntime({settingsByProfile:{chatgpt:{speechRate:1},local:{speechRate:2}}});
+    const {window, syncStore} = runtime;
+    const sync = window.chrome.storage.sync;
+    const set = sync.set;
+    const field = id => window.document.getElementById(id);
+    const choose = value => {
+        field('settingsProfile').value = value;
+        field('settingsProfile').dispatchEvent(new window.Event('change'));
+    };
+    sync.set = (_,done) => {
+        window.chrome.runtime.lastError = {message:'QUOTA_BYTES synthetic'};
+        done();
+        delete window.chrome.runtime.lastError;
+    };
+    field('speechRate').value = '3';
+    field('speechRate').dispatchEvent(new window.Event('input'));
+    choose('local');
+    assert.equal(field('speechRate').value, '2');
+    choose('chatgpt');
+    assert.equal(field('speechRate').value, '3', 'quota failure discarded the unsaved rate');
+    assert.match(field('saveBtn').textContent,/retry/i);
+    assert.equal(syncStore.settingsByProfile.chatgpt.speechRate,1);
+    sync.set = set;
+    field('saveBtn').click();
+    assert.equal(syncStore.settingsByProfile.chatgpt.speechRate,3);
+    assert.equal(syncStore.settingsByProfile.local.speechRate,2);
+    window.close();
+}
+
+async function testFailuresAndStaleCallbacks() {
+    const r = makeRuntime({settingsByProfile:{chatgpt:{speechRate:1}}});
+    const {window, syncStore} = r;
+    const field = key => window.document.getElementById(key);
+    const btn = field('saveBtn');
+    const {checked} = window.__TTSProfile;
+    for (const fail of [
+        () => { throw new Error('unavailable'); },
+        () => Promise.reject(new Error('quota')),
+        cb => {
+            window.chrome.runtime.lastError = {message:'quota'};
+            cb();
+            delete window.chrome.runtime.lastError;
+            return Promise.reject(new Error('secondary'));
+        }
+    ]) {
+        const calls = [];
+        checked(fail, ok => calls.push(ok));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepStrictEqual(calls,[false]);
+    }
+    const send = window.chrome.runtime.sendMessage;
+    const held = [];
+    window.chrome.runtime.sendMessage = (request, done) => held.push({request, done});
+    for (const value of ['2','3']) {
+        field('speechRate').value = value;
+        field('speechRate').dispatchEvent(new window.Event('input'));
+        btn.click();
+    }
+    held[1].done({ok:false});
+    held[0].done({ok:true});
+    r.broadcast();
+    assert.equal(field('speechRate').value,'3');
+    assert.match(btn.textContent,/failed/);
+    const auto = field('autoRead');
+    auto.checked = !auto.checked;
+    btn.click();
+    assert.deepStrictEqual(Object.keys(held[2].request.patches.chatgpt),['autoRead']);
+    held[2].done({ok:true});
+    assert.doesNotMatch(btn.textContent,/Saved/);
+    held[3].done({ok:false});
+    window.chrome.runtime.sendMessage = send;
+    btn.click();
+    assert.equal(syncStore.settingsByProfile.chatgpt.speechRate,3);
+    const sync = window.chrome.storage.sync;
+    const set = sync.set;
+    sync.set = () => Promise.reject(new Error('quota'));
+    await importText(r, JSON.stringify({format:'tts-settings',settingsByProfile:{chatgpt:{speechRate:4}}}));
+    assert.match(btn.textContent,/Import failed.*Retry/);
+    assert.equal(syncStore.settingsByProfile.chatgpt.speechRate,3);
+    sync.set = set;
+    btn.click();
+    assert.equal(syncStore.settingsByProfile.chatgpt.speechRate,4);
+    window.close();
+}
+
 (async () => {
+    await testFailuresAndStaleCallbacks();
+    testNewerEditBeforeOlderWriteCompletionNeverFlashesSaved();
+    await testFailedDraftSurvivesProfileSwitch();
     testSaveTargetsOriginalProfileAndReportsFailure();
     await testExportPayloadShape();
     await testImportFiltersAndMerges();

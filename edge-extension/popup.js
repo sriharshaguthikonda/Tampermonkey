@@ -359,6 +359,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function applySettingsToUI(settings) {
+        settings = { ...settings };
+        for (const {profile, key, value} of pendingSettings.values()) {
+            if (profile === activeProfile) settings[key] = value;
+        }
         const defaults = getProfileDefaults(activeProfile);
         const rate = Number(settings.speechRate ?? defaults.speechRate);
         rateSlider.value = rate;
@@ -404,30 +408,27 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const pendingSettings = new Map();
-    let saving = false;
+    const retry = document.getElementById('retrySettings');
     function persistSetting(key, value) {
-        const profile = activeProfile;
-        pendingSettings.set(profile, { ...pendingSettings.get(profile), [key]: value });
-        if (!saving) writeNextSettings();
+        const edit = {profile:activeProfile, key, value};
+        pendingSettings.set(key, edit);
+        saveEdit(edit);
     }
 
-    function writeNextSettings() {
-        const [profile, changes] = pendingSettings.entries().next().value;
-        pendingSettings.delete(profile);
-        saving = true;
-        const done = failed => {
-            if (failed) showStatus('Save failed');
-            else if (profile === activeProfile) sendMessage('applySettings', { settings: changes, silent: true });
-            saving = false;
-            if (pendingSettings.size) writeNextSettings();
-        };
-        chrome.storage.sync.get({ [SETTINGS_STORAGE_KEY]: {} }, (items) => {
-            if (chrome.runtime.lastError) return done(true);
-            const profiles = { ...items[SETTINGS_STORAGE_KEY] };
-            profiles[profile] = { ...getProfileDefaults(profile), ...profiles[profile], ...changes };
-            chrome.storage.sync.set({ [SETTINGS_STORAGE_KEY]: profiles }, () => done(!!chrome.runtime.lastError));
+    function saveEdit(edit) {
+        const {profile, key, value} = edit;
+        edit.failed = false;
+        window.__TTSProfile.saveProfiles({[profile]:{[key]:value}}, ok => {
+            if (pendingSettings.get(key) !== edit) return;
+            if (ok) pendingSettings.delete(key);
+            else edit.failed = true;
+            retry.hidden = ![...pendingSettings.values()].some(item => item.failed);
         });
     }
+    retry.onclick = () => {
+        retry.hidden = true;
+        for (const edit of pendingSettings.values()) if (edit.failed) saveEdit(edit);
+    };
 
     function readDiagnosticsBuffer(callback) {
         const key = 'ttsDiagnosticsBuffer';
@@ -616,15 +617,14 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     resetOverlayBtn.addEventListener('click', () => {
         persistSetting('overlayPosition', null);
-        showStatus('Overlay position reset.');
-        setTimeout(() => hideStatus(), 1200);
     });
     exportDiagnosticsBtn.addEventListener('click', () => {
         exportDiagnosticsJson();
     });
 
     optionsBtn.addEventListener('click', () => {
-        chrome.storage.local.set({ [OPTIONS_PROFILE_HINT_KEY]: activeProfile }, () => {
+        window.__TTSProfile.checked(cb => chrome.storage.local.set({ [OPTIONS_PROFILE_HINT_KEY]: activeProfile }, cb), ok => {
+            if (!ok) return showStatus('Could not select the site profile. Try again.');
             chrome.runtime.openOptionsPage();
         });
     });

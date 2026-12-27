@@ -275,7 +275,6 @@ document.addEventListener('DOMContentLoaded', () => {
     ];
 
     let saveTimer = null;
-    let saveFeedbackTimer = null;
     let currentProfile = PROFILE_CHATGPT;
     let currentOverlayPosition = null;
     let availableBrowserVoices = [];
@@ -609,74 +608,143 @@ document.addEventListener('DOMContentLoaded', () => {
         return settings;
     }
 
-    function flashSaved(message = 'Saved') {
-        elements.saveBtn.textContent = message;
-        if (saveFeedbackTimer) clearTimeout(saveFeedbackTimer);
-        saveFeedbackTimer = setTimeout(() => {
-            elements.saveBtn.textContent = 'Save changes';
-        }, 1200);
-    }
-
+    const { checked, saveProfiles } = window.__TTSProfile;
+    const drafts = new Map();
     let loadSeq = 0;
-    const pendingWrites = [];
-    function loadProfile(profile) {
+    let formSnapshot = {};
+    let loadFailed = false;
+
+    function flashSaved(message) {
+        elements.saveBtn.textContent = message;
+        elements.saveBtn.dataset.failed = String(/fail/i.test(message));
+    }
+
+    let sharedStatus = '';
+    let failedImport = null;
+    let importing = false;
+    function reportProfile() {
+        const edits = [...drafts.values()].flatMap(fields => [...fields.values()]);
+        if (loadFailed) flashSaved('Load failed · Retry');
+        else if (failedImport) flashSaved('Import failed · Retry');
+        else if (edits.some(edit => edit.failed)) flashSaved('Save failed · Retry');
+        else if (sharedStatus && sharedStatus !== 'Saving…') flashSaved(sharedStatus);
+        else if (importing) flashSaved('Importing…');
+        else if (sharedStatus || edits.length || saveTimer) flashSaved('Saving…');
+        else flashSaved('Saved');
+    }
+    document.addEventListener('tts-shared-status', event => {
+        if (sharedStatus === event.detail) return;
+        sharedStatus = event.detail;
+        reportProfile();
+    });
+
+    function makePatch(entries) {
+        const patch = {};
+        for (const [key, edit] of entries) {
+            if (key.startsWith('hotkeys.')) (patch.hotkeys ??= {})[key.slice(8)] = edit.value;
+            else patch[key] = edit.value;
+        }
+        return patch;
+    }
+
+    function lockProfile(locked) {
+        for (const field of document.querySelectorAll('.field, #resetBtn, #resetOverlayPositionBtn')) {
+            field.inert = locked;
+        }
+    }
+
+    function loadProfile(profile, successMessage) {
         const token = ++loadSeq;
-        chrome.storage.sync.get(null, (items) => {
-            const failed = chrome.runtime?.lastError;
+        loadFailed = false;
+        lockProfile(true);
+        flashSaved('Loading…');
+        checked(cb => chrome.storage.sync.get(null, cb), (ok, items) => {
             if (token !== loadSeq || profile !== currentProfile) return;
-            if (failed) return flashSaved('Load failed');
-            const settingsByProfile = (items[SETTINGS_STORAGE_KEY] && typeof items[SETTINGS_STORAGE_KEY] === 'object')
-                ? items[SETTINGS_STORAGE_KEY]
-                : {};
-            const legacy = pickLegacySettings(items || {});
-            const profileSettings = {
+            loadFailed = !ok || !items;
+            const saved = items?.[SETTINGS_STORAGE_KEY]?.[profile] || {};
+            const settings = {
                 ...getProfileDefaults(profile),
-                ...(profile === PROFILE_CHATGPT ? legacy : {}),
-                ...(settingsByProfile[profile] || {})
+                ...(profile === PROFILE_CHATGPT ? pickLegacySettings(items || {}) : {}),
+                ...saved
             };
-            const pending = pendingWrites.slice().reverse().find(edit => edit.profile === profile);
-            applySettingsToUI(pending ? pending.settings : profileSettings);
+            lockProfile(loadFailed);
+            const fields = drafts.get(profile);
+            const patch = fields && makePatch(fields);
+            if (patch?.hotkeys) settings.hotkeys = {...settings.hotkeys, ...patch.hotkeys};
+            applySettingsToUI({...settings, ...patch, hotkeys:settings.hotkeys});
+            formSnapshot = collectSettings();
+            if (successMessage && !loadFailed && !drafts.size && !sharedStatus) flashSaved(successMessage);
+            else reportProfile();
         });
     }
 
-    // Snapshot the form before a profile switch. Serialize read/modify/write
-    // so two quick saves cannot each replace the other's profile map.
-    function saveSettings() {
+    // Only send edits. A form may be older than a popup, overlay or second
+    // Options page. In particular never replace unrelated shortcuts on save.
+    function captureEdit(reset = false) {
+        if (loadFailed) return;
         ++loadSeq;
-        pendingWrites.push({profile: currentProfile, settings: collectSettings()});
-        if (pendingWrites.length === 1) writeNextProfile();
+        const settings = collectSettings();
+        const fields = drafts.get(currentProfile) || new Map();
+        for (const [key, value] of Object.entries(settings)) {
+            if (!reset && JSON.stringify(value) === JSON.stringify(formSnapshot[key])) continue;
+            if (key === 'hotkeys') {
+                for (const [action, shortcut] of Object.entries(value)) {
+                    if (reset || shortcut !== formSnapshot.hotkeys?.[action]) {
+                        fields.set('hotkeys.' + action, {value: shortcut});
+                    }
+                }
+            } else fields.set(key, {value});
+        }
+        formSnapshot = settings;
+        if (fields.size) {
+            // A new edit supersedes a failed import. Never retry over it.
+            failedImport = null;
+            drafts.set(currentProfile, fields);
+        }
     }
 
-    function writeNextProfile() {
-        const {profile, settings} = pendingWrites[0];
-        const done = failed => {
-            pendingWrites.shift();
-            if (failed) flashSaved('Save failed');
-            else if (profile === currentProfile && !pendingWrites.length) flashSaved();
-            if (pendingWrites.length) writeNextProfile();
-        };
-        chrome.storage.sync.get({ [SETTINGS_STORAGE_KEY]: {} }, (items) => {
-            if (chrome.runtime?.lastError) return done(true);
-            const profiles = { ...items[SETTINGS_STORAGE_KEY] };
-            profiles[profile] = { ...profiles[profile], ...settings };
-            chrome.storage.sync.set({ [SETTINGS_STORAGE_KEY]: profiles }, () => done(!!chrome.runtime?.lastError));
+    function sendDraft(profile, retry) {
+        const fields = drafts.get(profile);
+        if (!fields) return;
+        const batch = [...fields].filter(([, edit]) => !edit.saving && (retry || !edit.failed));
+        if (!batch.length) return;
+        for (const [, edit] of batch) {
+            edit.saving = true;
+            edit.failed = false;
+        }
+        reportProfile();
+        saveProfiles({[profile]:makePatch(batch)}, ok => {
+            // Acknowledgements own only fields that have not been edited again.
+            for (const [key, edit] of batch) {
+                if (fields.get(key) !== edit) continue;
+                if (ok) fields.delete(key);
+                else {
+                    edit.saving = false;
+                    edit.failed = true;
+                }
+            }
+            if (!fields.size && drafts.get(profile) === fields) drafts.delete(profile);
+            reportProfile();
         });
+    }
+
+    function saveSettings(reset = false) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+        captureEdit(reset);
+        sendDraft(currentProfile, false);
+        reportProfile();
     }
 
     function flushPendingSave() {
-        if (!saveTimer) return;
-        clearTimeout(saveTimer);
-        saveTimer = null;
-        saveSettings();
+        if (saveTimer) saveSettings();
     }
 
     function scheduleSave() {
-        ++loadSeq;
-        if (saveTimer) clearTimeout(saveTimer);
-        saveTimer = setTimeout(() => {
-            saveTimer = null;
-            saveSettings();
-        }, 250);
+        captureEdit();
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(() => saveSettings(), 250);
+        reportProfile();
     }
 
     function readDiagnosticsBuffer(callback) {
@@ -791,41 +859,39 @@ document.addEventListener('DOMContentLoaded', () => {
         return filtered;
     }
 
+    function applyImport(patches) {
+        if (importing || drafts.size) return flashSaved('Finish pending saves before importing');
+        failedImport = null;
+        importing = true;
+        lockProfile(true);
+        elements.settingsProfile.disabled = true;
+        reportProfile();
+        saveProfiles(patches, ok => {
+            importing = false;
+            elements.settingsProfile.disabled = false;
+            if (!ok) {
+                failedImport = patches;
+                lockProfile(loadFailed);
+                return reportProfile();
+            }
+            loadProfile(currentProfile, 'Imported');
+        });
+    }
+
     async function importSettingsFile(file) {
         try {
             const imported = JSON.parse(await file.text());
             if (imported.format !== 'tts-settings' || !isPlainObject(imported.settingsByProfile)) {
                 throw new Error('Invalid settings file');
             }
-            chrome.storage.sync.get({ [SETTINGS_STORAGE_KEY]: {} }, (items) => {
-                if (chrome.runtime?.lastError) return flashSaved('Import failed');
-                const existing = isPlainObject(items[SETTINGS_STORAGE_KEY])
-                    ? items[SETTINGS_STORAGE_KEY]
-                    : {};
-                const next = { ...existing };
-                [PROFILE_CHATGPT, PROFILE_LOCAL, PROFILE_FILE].forEach((profile) => {
-                    if (!Object.prototype.hasOwnProperty.call(imported.settingsByProfile, profile)) return;
-                    const filtered = filterImportedProfile(imported.settingsByProfile[profile]);
-                    const existingProfile = isPlainObject(existing[profile]) ? existing[profile] : {};
-                    next[profile] = {
-                        ...getProfileDefaults(profile),
-                        ...existingProfile,
-                        ...filtered
-                    };
-                    if (filtered.hotkeys) {
-                        next[profile].hotkeys = {
-                            ...getProfileDefaults(profile).hotkeys,
-                            ...(isPlainObject(existingProfile.hotkeys) ? existingProfile.hotkeys : {}),
-                            ...filtered.hotkeys
-                        };
-                    }
-                });
-                chrome.storage.sync.set({ [SETTINGS_STORAGE_KEY]: next }, () => {
-                    if (chrome.runtime?.lastError) return flashSaved('Import failed');
-                    loadProfile(currentProfile);
-                    flashSaved('Imported');
-                });
-            });
+            const patches = {};
+            for (const profile of [PROFILE_CHATGPT, PROFILE_LOCAL, PROFILE_FILE]) {
+                if (!Object.hasOwn(imported.settingsByProfile, profile)) continue;
+                if (drafts.has(profile)) return flashSaved('Retry pending saves before importing');
+                patches[profile] = filterImportedProfile(imported.settingsByProfile[profile]);
+            }
+            if (!Object.keys(patches).length) return flashSaved('Import failed');
+            applyImport(patches);
         } catch (_error) {
             flashSaved('Import failed');
         }
@@ -834,7 +900,8 @@ document.addEventListener('DOMContentLoaded', () => {
     elements.settingsProfile.addEventListener('change', () => {
         flushPendingSave();
         currentProfile = normalizeProfile(elements.settingsProfile.value);
-        chrome.storage.local.set({ [OPTIONS_PROFILE_HINT_KEY]: currentProfile });
+        checked(cb => chrome.storage.local.set({[OPTIONS_PROFILE_HINT_KEY]: currentProfile}, cb),
+            ok => { if (!ok) console.warn('Could not remember the selected site profile.'); });
         loadProfile(currentProfile);
     });
 
@@ -904,12 +971,18 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     elements.saveBtn.addEventListener('click', () => {
-        saveSettings();
+        if (loadFailed) loadProfile(currentProfile);
+        else if (failedImport && !drafts.size) applyImport(failedImport);
+        else {
+            saveSettings();
+            for (const profile of drafts.keys()) sendDraft(profile, true);
+            document.dispatchEvent(new Event('tts-retry-shared'));
+        }
     });
 
     elements.resetBtn.addEventListener('click', () => {
         applySettingsToUI(getProfileDefaults(currentProfile));
-        saveSettings();
+        saveSettings(true);
     });
     elements.resetOverlayPositionBtn.addEventListener('click', () => {
         currentOverlayPosition = null;
@@ -932,10 +1005,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     let initialized = false;
     function initializeProfileAndLoad() {
-        chrome.storage.local.get({ [OPTIONS_PROFILE_HINT_KEY]: PROFILE_CHATGPT }, (items) => {
+        checked(cb => chrome.storage.local.get({ [OPTIONS_PROFILE_HINT_KEY]: PROFILE_CHATGPT }, cb), (ok, items) => {
             initialized = true;
             if (loadSeq) return;
-            currentProfile = normalizeProfile(items[OPTIONS_PROFILE_HINT_KEY]);
+            currentProfile = normalizeProfile(ok && items?.[OPTIONS_PROFILE_HINT_KEY]);
             elements.settingsProfile.value = currentProfile;
             loadProfile(currentProfile);
         });
@@ -965,8 +1038,14 @@ document.addEventListener('DOMContentLoaded', () => {
     if (window.speechSynthesis) {
         window.speechSynthesis.onvoiceschanged = () => {
             hydrateVoices();
-            if (initialized && !saveTimer && !pendingWrites.length) loadProfile(currentProfile);
+            if (initialized && !importing && !saveTimer && !drafts.has(currentProfile)) loadProfile(currentProfile);
         };
     }
+    chrome.storage.onChanged?.addListener((changes, area) => {
+        if (importing || area !== 'sync' || !changes[SETTINGS_STORAGE_KEY] || drafts.has(currentProfile)) return;
+        if (document.activeElement?.matches('input, textarea, select')) return;
+        loadProfile(currentProfile);
+    });
+    lockProfile(true);
     initializeProfileAndLoad();
-});
+}, {once:true});

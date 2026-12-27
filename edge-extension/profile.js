@@ -148,24 +148,110 @@
         return legacy;
     }
 
-    function persistProfileSetting(profile, key, value) {
-        if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.sync) return;
-        chrome.storage.sync.get({ [SETTINGS_STORAGE_KEY]: {} }, (items) => {
-            const settingsByProfile = (items[SETTINGS_STORAGE_KEY] && typeof items[SETTINGS_STORAGE_KEY] === 'object')
-                ? { ...items[SETTINGS_STORAGE_KEY] }
-                : {};
-            const nextProfile = profile || getCurrentProfile();
-            const nextSettings = {
-                ...getProfileDefaults(nextProfile),
-                ...(settingsByProfile[nextProfile] || {})
-            };
-            nextSettings[key] = value;
-            settingsByProfile[nextProfile] = nextSettings;
-            chrome.storage.sync.set({ [SETTINGS_STORAGE_KEY]: settingsByProfile });
+    // Chrome exposes lastError only during a callback. Some implementations
+    // return a Promise instead. Settle once, including on a synchronous throw.
+    function checked(start, done) {
+        let settled = false;
+        function finish(ok, value) {
+            if (settled) return;
+            settled = true;
+            done(ok, value);
+        }
+        try {
+            const result = start(value => finish(!chrome.runtime?.lastError, value));
+            result?.then?.(value => finish(true, value), () => finish(false));
+        } catch (error) {
+            if (settled) throw error;
+            finish(false);
+        }
+    }
+
+    // Start each read after the preceding write settles, even when the
+    // requesting page closes. A confirmed error releases the next job.
+    const writes = [];
+    function writeProfiles(patches, done) {
+        writes.push({patches, done});
+        if (writes.length === 1) runNext();
+    }
+
+    function runNext() {
+        const {patches, done} = writes[0];
+        const install = typeof patches === 'function';
+        const finish = ok => {
+            if (!ok) console.warn('TTS profile save failed.');
+            try { done(ok); }
+            finally {
+                writes.shift();
+                if (writes.length) runNext();
+            }
+        };
+        const query = install ? null : {[SETTINGS_STORAGE_KEY]: {}};
+        checked(cb => chrome.storage.sync.get(query, cb), (ok, items) => {
+            if (!ok || !items) return finish(false);
+            const profiles = {...items[SETTINGS_STORAGE_KEY]};
+            const updates = install ? patches(items) : patches;
+            if (!updates || !Object.keys(updates).length) return finish(false);
+            for (const [site, patch] of Object.entries(updates)) {
+                if (!Object.hasOwn(PROFILE_DEFAULT_SETTINGS, site) || !patch ||
+                    typeof patch !== 'object' || Array.isArray(patch)) return finish(false);
+                const prior = profiles[site] || {};
+                profiles[site] = {...prior, ...patch};
+                if (patch.hotkeys) {
+                    profiles[site].hotkeys = {...getProfileDefaults(site).hotkeys, ...prior.hotkeys, ...patch.hotkeys};
+                }
+            }
+            checked(cb => chrome.storage.sync.set({[SETTINGS_STORAGE_KEY]:profiles}, cb), finish);
         });
     }
 
-    window.__TTSProfile = {
+    function saveProfiles(patches, done) {
+        checked(cb => chrome.runtime.sendMessage({action:'saveProfiles', patches}, cb),
+            (ok, result) => done(ok && result?.ok === true));
+    }
+
+    // Overlay hotkeys and toggles can fire while an earlier save is pending.
+    // Retain failed fields for explicit retry without replaying a newer edit.
+    const pending = new Map();
+    function persistProfileSetting(profile, key, value) {
+        const site = profile || getCurrentProfile();
+        const edit = { site, key, value };
+        pending.set(site + '/' + key, edit);
+        sendEdit(edit);
+    }
+
+    function sendEdit(edit) {
+        const {site, key, value} = edit;
+        edit.failed = false;
+        saveProfiles({[site]:{[key]:value}}, ok => {
+            if (pending.get(site + '/' + key) !== edit) return;
+            if (ok) pending.delete(site + '/' + key);
+            else edit.failed = true;
+            let retry = document.getElementById('tts-retry-setting');
+            if (![...pending.values()].some(item => item.failed)) {
+                retry?.remove();
+                return;
+            }
+            if (retry) return;
+            retry = document.createElement('button');
+            retry.id = 'tts-retry-setting';
+            retry.dataset.ttsUi = 'true';
+            retry.style.cssText = 'position:fixed;bottom:12px;right:12px;z-index:2147483647;color:CanvasText;background:Canvas;padding:8px;border:1px solid currentColor';
+            retry.textContent = 'Settings save failed. Retry';
+            retry.onclick = () => {
+                retry.remove();
+                for (const item of pending.values()) if (item.failed) sendEdit(item);
+            };
+            document.body.append(retry);
+        });
+    }
+
+    function pendingSettings(profile) {
+        return Object.fromEntries([...pending.values()].filter(edit => edit.site === profile)
+            .map(edit => [edit.key, edit.value]));
+    }
+
+    globalThis.__TTSProfile = {
+        checked, saveProfiles, writeProfiles, pendingSettings,
         SETTINGS_STORAGE_KEY,
         PROFILE_CHATGPT,
         PROFILE_LOCAL,

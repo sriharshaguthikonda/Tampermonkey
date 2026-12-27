@@ -42,9 +42,9 @@ function prepare() {
     fs.copyFileSync(path.join(__dirname,'../build.js'),path.join(root,'build.js'));
     execFileSync(process.execPath,[path.join(root,'build.js')],{stdio:'inherit'});
 }
-async function open(channel, panel, executablePath) {
+async function open(channel, panel, executablePath, profileDir='') {
     const ext = path.join(root,'dist',channel);
-    const context = await chromium.launchPersistentContext('',{
+    const context = await chromium.launchPersistentContext(profileDir,{
         ...(executablePath ? {executablePath} : {channel:'msedge'}),headless:true,timeout:25000,
         args:['--disable-extensions-except='+ext,'--load-extension='+ext,'--no-first-run','--disable-background-networking']
     });
@@ -619,8 +619,50 @@ async function suspendedLookahead(a) {
     } finally { await page.close(); }
 }
 
+async function profileWrites() {
+    const profileDir = path.join(root,'settings-check');
+    const a = await open('prod','options.html',undefined,profileDir);
+    const {ui} = a;
+    const edit = value => ui.locator('#speechRate').evaluate((el, rate) => {
+        el.value = rate;
+        el.dispatchEvent(new Event('input'));
+    }, value);
+    const status = text => ui.waitForFunction(value =>
+        document.querySelector('#saveBtn').textContent.includes(value), text);
+    await status('Saved');
+    // Fail a real sync.set in the service worker with an oversized item.
+    await a.worker.evaluate(() => {
+        const set = chrome.storage.sync.set.bind(chrome.storage.sync);
+        chrome.storage.sync.set = (items, cb) => {
+            chrome.storage.sync.set = set;
+            set({tooLarge:'x'.repeat(16384)}, cb);
+        };
+    });
+    await edit('2.7');
+    await status('Save failed');
+    await ui.selectOption('#settingsProfile','local');
+    await ui.selectOption('#settingsProfile','chatgpt');
+    await status('Save failed');
+    await ui.waitForFunction(() => document.querySelector('#speechRate').value === '2.7');
+    await ui.click('#saveBtn');
+    await status('Saved');
+    await ui.selectOption('#settingsProfile','local');
+    await status('Saved');
+    await edit('1.9');
+    await status('Saved');
+    await a.context.close();
+    const b = await open('prod','options.html',undefined,profileDir);
+    const data = await b.worker.evaluate(() => chrome.storage.sync.get('settingsByProfile'));
+    assert.equal(data.settingsByProfile.local.speechRate,1.9);
+    assert.equal(data.settingsByProfile.chatgpt.speechRate,2.7);
+    await b.context.close();
+    console.log('PASS Edge sync quota rejection, retained draft, retry and separate profiles after browser restart');
+}
+
 async function main() {
     prepare();
+    await profileWrites();
+    if (process.env.TTS_SETTINGS_ONLY) return;
     const a=await open('prod','options.html');
     const b=await open('dev','popup.html');
     assert.notEqual(a.id,b.id);

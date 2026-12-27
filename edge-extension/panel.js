@@ -64,7 +64,12 @@
   var indLabel = $('span', 'Independent mode for this profile');
   indRow.append(ind, indLabel);
   var warn = $('div', '', 'ttsp-warn');
+  var modeSaving = false, modeFailed = false, invalid = false;
   ind.addEventListener('change', function () {
+    modeSaving = true;
+    modeFailed = false;
+    ind.disabled = true;
+    reportSave();
     send({ op: 'independent', enabled: ind.checked });
     warn.textContent = ind.checked ? 'Warning: independent profiles may play audio over each other.' : '';
   });
@@ -102,10 +107,12 @@
   function saveSettings(report) {
     clearTimeout(saveTimer);
     saveTimer = null;
-    if (!online || !port) return;
+    if (!online || !port) return reportSave();
     until.setCustomValidity(quiet.checked && (!from.value || !until.value || from.value === until.value)
       ? 'Choose different start and end times for quiet hours.' : '');
-    if (!numWords.value || !numWords.validity.valid || !until.validity.valid) {
+    invalid = !numWords.value || !numWords.validity.valid || !until.validity.valid;
+    if (invalid) {
+      reportSave();
       if (report) {
         if (numWords.value && numWords.validity.valid) until.reportValidity();
         else numWords.reportValidity();
@@ -118,6 +125,7 @@
     dirty = false;
     if (pending && matches(next, pending)) return;
     pending = next;
+    reportSave();
     send({ op: 'settings', ...next });
   }
   function matches(state, settings) {
@@ -126,6 +134,8 @@
   [selMode, selAlert, numWords, chkResume, mute, quiet, from, until].forEach(function (control) {
     control.addEventListener('input', function () {
       dirty = true;
+      invalid = false;
+      reportSave();
       clearTimeout(saveTimer);
       saveTimer = setTimeout(function () { saveSettings(false); }, 300);
     });
@@ -135,8 +145,25 @@
     });
   });
   window.addEventListener('pagehide', function () { if (dirty) saveSettings(false); });
-  var bSave = mk('Save settings', function () { saveSettings(true); });
-  det.append(bSave);
+  function retrySave() {
+    if (modeFailed && !ind.disabled && port) ind.dispatchEvent(new Event('change'));
+    if (dirty) saveSettings(true);
+  }
+  var bSave = mk('Retry save', retrySave);
+  var saveState = $('span');
+  saveState.id = 'ttsp-save-state';
+  saveState.setAttribute('role', 'status');
+  bSave.hidden = true;
+  det.append(saveState, bSave);
+  document.addEventListener('tts-retry-shared', retrySave);
+  function reportSave() {
+    var text = modeFailed || (dirty && !online) ? 'Shared save failed · Retry' :
+      invalid ? 'Check shared settings' : pending || dirty || modeSaving ? 'Saving…' : '';
+    if (saveState.textContent === text) return;
+    saveState.textContent = text;
+    bSave.hidden = !modeFailed && !(dirty && !online);
+    document.dispatchEvent(new CustomEvent('tts-shared-status', {detail:text}));
+  }
   var diagnostics = $('details');
   var clear = mk('Clear events', function () {
     send({op:'clearEvents'});
@@ -164,12 +191,19 @@
       setTimeout(function () { URL.revokeObjectURL(a.href); },1000);
       return;
     }
+    if (msg?.op === 'independentSaved') {
+      modeSaving = false;
+      modeFailed = !msg.ok;
+      ind.disabled = false;
+      reportSave();
+      return;
+    }
     if (!msg || msg.op !== 'state') return;
     online = msg.health === 'online';
     conn.textContent = online ? 'Connected across profiles' : msg.health;
     conn.className = online ? 'ttsp-row' : 'ttsp-row ttsp-warn';
     profLine.textContent = 'This profile · ' + (msg.profile || '').slice(0,8);
-    ind.checked = !!msg.independent;
+    if (!modeSaving && !modeFailed) ind.checked = !!msg.independent;
     warn.textContent = ind.checked ? 'Independent profiles may speak at the same time. Shared notifications and controls are off.' : '';
     var s = msg.state || {};
     if (s.mute) conn.textContent += ' · alerts muted';
@@ -178,13 +212,14 @@
     if (pending && online && matches(s, pending)) pending = null;
     if (!online && pending) { pending = null; dirty = true; }
     if (online && dirty && !saveTimer) saveSettings(false);
+    reportSave();
     if (!dirty && !pending && online) {
       setIfBlur(selMode, s.mode); setIfBlur(selAlert, s.alert);
       setIfBlur(numWords, s.words); setIfBlur(chkResume, s.resume, 'checked');
       setIfBlur(mute, !!s.mute, 'checked'); setIfBlur(quiet, !!s.quietEnabled, 'checked');
       setIfBlur(from, timeString(s.quietFrom ?? 1320)); setIfBlur(until, timeString(s.quietUntil ?? 420));
     }
-    [selMode,selAlert,numWords,chkResume,mute,quiet,from,until,bSave].forEach(function (c) { c.disabled = !online; });
+    [selMode,selAlert,numWords,chkResume,mute,quiet,from,until].forEach(function (c) { c.disabled = !online; });
     var blocked = !online || s.blocked;
     bPause.disabled = blocked || s.paused;
     bResume.disabled = blocked || !s.paused;
@@ -192,8 +227,8 @@
     bRetry.hidden = online || ind.checked;
     setup.hidden = online || ind.checked;
     recover.hidden = !s.blocked || !!s.active?.online;
-    ind.disabled = !!s.blocked || s.active?.profile === msg.profile;
-    if (ind.disabled) warn.textContent = 'Stop the current reader before changing profiles.';
+    ind.disabled = modeSaving || !!s.blocked || s.active?.profile === msg.profile;
+    if (ind.disabled && !modeSaving) warn.textContent = 'Stop the current reader before changing profiles.';
     var describe = function (it) {
       return it.label + ' · ' + (it.profile === msg.profile ? 'here' : it.profile.slice(0,8)) +
         ' · tab ' + it.tab + (it.online ? '' : ' · offline');
@@ -221,6 +256,8 @@
       port = null;
       online = false;
       if (pending) { pending = null; dirty = true; }
+      if (modeSaving) { modeSaving = false; modeFailed = true; }
+      reportSave();
       conn.textContent = 'Disconnected - retrying...';
       setTimeout(connect, 2000);
     });

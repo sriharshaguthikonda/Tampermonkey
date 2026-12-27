@@ -347,7 +347,8 @@
                 const nextProfiles = changes[SETTINGS_STORAGE_KEY].newValue || {};
                 const profileSettings = {
                     ...getProfileDefaults(profile),
-                    ...(nextProfiles[profile] || {})
+                    ...(nextProfiles[profile] || {}),
+                    ...window.__TTSProfile?.pendingSettings(profile)
                 };
                 applySettings(profileSettings, { silent: true });
                 return;
