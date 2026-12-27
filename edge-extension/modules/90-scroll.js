@@ -50,8 +50,21 @@
                 }
             }
             const box = host === root ? null : host.getBoundingClientRect();
-            const top = Math.max(0, box?.top ?? 0);
+            let top = Math.max(0, box?.top ?? 0);
             let bottom = Math.min(win.innerHeight, box?.bottom ?? win.innerHeight);
+            // A fixed banner or sticky toolbar can overlap a nested scrollport.
+            // Sample its edges, ignoring our own overlay and full-height layouts.
+            const x = box ? (box.left + box.right) / 2 : win.innerWidth / 2;
+            for (const y of [top + 1, bottom - 1]) {
+                for (const layer of doc.elementsFromPoint?.(x, y) || []) {
+                    if (layer === host || layer.contains(host) || layer.closest('[data-tts-ui]')) continue;
+                    if (!['fixed', 'sticky'].includes(win.getComputedStyle(layer).position)) continue;
+                    const r = layer.getBoundingClientRect();
+                    if (r.height >= (bottom - top) / 2) continue;
+                    if (r.top <= top + 1 && r.bottom > top) top = r.bottom;
+                    if (r.bottom >= bottom - 1 && r.top < bottom) bottom = r.top;
+                }
+            }
             if (this.isChatGPTPage) {
                 const composer = this.resolveSingleton?.('composer');
                 const edge = composer?.getBoundingClientRect?.().top;
@@ -72,12 +85,12 @@
         },
 
         followHighlightedLine() {
+            this.placeCompactHandle?.();
             if (!this.CONFIG.AUTO_SCROLL_ENABLED || this.CONFIG.AUTO_SCROLL_MODE !== 'paragraph' ||
                 !this.canAutoScrollNow() || this.autoScrollInProgress || !this.lastSpokenElement?.isConnected) return;
             const now = Date.now();
             if (now - this.lastScrollTime < this.CONFIG.SCROLL_THROTTLE_MS) return;
-            this.lastScrollTime = now;
-            this.scrollElementToCenter(this.lastSpokenElement);
+            if (this.scrollElementToCenter(this.lastSpokenElement)) this.lastScrollTime = now;
         },
 
         scrollElementToCenter(element) {
@@ -95,6 +108,7 @@
                 this.autoScrollInProgress = false;
                 this.autoScrollInProgressId = null;
             }, this.CONFIG.AUTO_SCROLL_SUPPRESS_SCROLL_MS);
+            return true;
         },
 
         markUserInteraction() {

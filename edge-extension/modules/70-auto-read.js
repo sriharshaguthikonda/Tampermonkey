@@ -836,7 +836,8 @@
             const clamped = this.clampOverlayPosition(target, panel);
             panel.style.left = `${clamped.left}px`;
             panel.style.top = `${clamped.top}px`;
-            this.CONFIG.OVERLAY_POSITION = normalized ? clamped : null;
+            this.CONFIG.OVERLAY_POSITION = normalized;
+            this.placeCompactHandle?.();
         },
 
         setOverlayPosition(position, options = {}) {

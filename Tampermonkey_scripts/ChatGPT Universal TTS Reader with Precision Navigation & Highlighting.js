@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         *** ChatGPT Universal TTS Reader with Precision Navigation & Highlighting (Ignore Content Root)
 // @namespace    http://tampermonkey.net/
-// @version      3.30
+// @version      3.31
 // @description  TTS reader skips designated UI elements under #content-root
 // @author       Your Name (updated by AI)
 // @run-at       document-start
@@ -1096,7 +1096,9 @@
         scheduleIdle(() => {
             if (!subscribers.has(subscriber)) return;
             try {
-                subscriber.onFlush({ addedNodes, removedCount, batchCount });
+                // Idle delivery can lag behind a navigation or stream replacement.
+                const connected = addedNodes.filter(node => node.isConnected !== false);
+                subscriber.onFlush({ addedNodes: connected, removedCount, batchCount });
             } catch (error) {
                 logSubscriberError(subscriber);
             }
@@ -5934,27 +5936,50 @@
             const controls = panel.querySelector('#tts-overlay-controls');
             const bar = controls.firstElementChild;
             const buttons = bar.querySelectorAll('[data-mode]');
-            const width = panel.style.width;
+            let width = panel.style.width;
             let mode = 'auto', timer, hovering = false, dragging = false, edited = false;
-            panel.style.maxHeight = 'calc(100vh - 32px)';
+            panel.style.boxSizing = 'border-box';
+            panel.style.maxHeight = 'calc(100vh - 16px)';
+            panel.style.maxWidth = 'calc(100vw - 16px)';
             panel.style.overflowY = 'auto';
 
+            // Keep the compact handle clear of the word and composer without
+            // overwriting a saved drag position. Avoid moving a focused handle.
+            const place = () => {
+                if (!panel.isConnected || dragging) return;
+                const rect = panel.getBoundingClientRect();
+                const right = Math.max(8, innerWidth - rect.width - 8);
+                const bottom = Math.max(8, innerHeight - rect.height - 8);
+                let left = Math.max(8, Math.min(rect.left, right));
+                let top = Math.max(8, Math.min(rect.top, bottom));
+                if (controls.hidden && !hovering && !handle.matches(':focus-visible')) {
+                    const word = this.currentWordRange?.getClientRects?.()[0] ||
+                        this.currentWordSpan?.getBoundingClientRect?.();
+                    const composer = this.isChatGPTPage && this.resolveSingleton?.('composer');
+                    const avoid = [word, composer?.getBoundingClientRect?.()].filter(Boolean);
+                    const clear = ([x, y]) => avoid.every(r => x >= r.right || y >= r.bottom ||
+                        x + rect.width <= r.left || y + rect.height <= r.top);
+                    [left, top] = [[left,top],[8,8],[right,8],[8,bottom],[right,bottom]].find(clear) || [left,top];
+                }
+                panel.style.left = left + 'px';
+                panel.style.top = top + 'px';
+            };
+            this.placeCompactHandle = () => { if (controls.hidden) place(); };
+            window.addEventListener('resize', place);
             const show = expanded => {
+                if (!controls.hidden) width = panel.style.width;
                 controls.hidden = !expanded;
                 handle.setAttribute('aria-expanded', String(expanded));
                 handle.textContent = expanded ? '▾' : '▸';
                 panel.style.width = expanded ? width : '114px';
                 panel.scrollTop = 0;
-                // Measure only the current layout. Never save a temporary clamp.
-                const rect = panel.getBoundingClientRect();
-                panel.style.left = Math.max(8, Math.min(rect.left, innerWidth - rect.width - 8)) + 'px';
-                panel.style.top = Math.max(8, Math.min(rect.top, innerHeight - rect.height - 8)) + 'px';
+                place();
             };
             const arm = () => {
                 clearTimeout(timer);
                 if (mode === 'open' || controls.hidden || hovering || dragging) return;
                 timer = setTimeout(() => {
-                    if (panel.isConnected && !panel.querySelector(':focus-visible')) show(false);
+                    if (panel.isConnected && !panel.querySelector(':focus-visible, input:focus, select:focus, textarea:focus')) show(false);
                 }, 4000);
             };
             const select = value => {
@@ -5986,13 +6011,14 @@
                 save(mode);
             });
             panel.addEventListener('pointerenter', e => { hovering = e.pointerType !== 'touch'; arm(); });
-            panel.addEventListener('pointerleave', () => { hovering = false; arm(); });
+            panel.addEventListener('pointerleave', () => { hovering = false; arm(); this.placeCompactHandle(); });
             panel.addEventListener('pointerdown', () => {
                 if (dragging) return;
                 dragging = true;
                 clearTimeout(timer);
                 const released = () => {
                     dragging = false;
+                    place();
                     window.removeEventListener('pointerup', released, true);
                     window.removeEventListener('pointercancel', released, true);
                     arm();
@@ -6008,6 +6034,11 @@
                     handle.focus({preventScroll:true});
                 }
             });
+            this.setOverlayMode = value => {
+                edited = true;
+                select(value);
+                if (controls.hidden && controls.contains(document.activeElement)) handle.focus({preventScroll:true});
+            };
             select('auto');
             load(value => { if (!edited && value) select(value); });
         },
@@ -6026,6 +6057,26 @@
             const style = document.createElement('style');
             style.textContent = `
                 /* ... (highlighting styles are the same) ... */
+                #tts-control-panel {
+                    color-scheme: light dark;
+                    --tts-ui-panel-bg: light-dark(#fff, #161b22);
+                    --tts-ui-panel-text: light-dark(#111827, #f3f4f6);
+                    --tts-ui-panel-border: light-dark(#aab5c4, #586779);
+                }
+                #tts-control-panel .tts-copy-action {
+                    flex: 1;
+                    padding: 5px 8px;
+                    border: 1px solid var(--tts-ui-panel-border);
+                    border-radius: 5px;
+                    background: light-dark(#e8f0fe, #283d59);
+                    color: light-dark(#123d77, #e4efff);
+                    font: inherit;
+                    cursor: pointer;
+                }
+                #tts-control-panel :focus-visible {
+                    outline: 2px solid light-dark(#174ea6, #9ec5ff) !important;
+                    outline-offset: 2px;
+                }
                 .tts-current-sentence { background-color: rgba(46, 204, 113, 0.08) !important; box-shadow: inset 4px 0 0 #2ecc71 !important; transition: background-color 0.3s, box-shadow 0.3s; }
                 .tts-current-word { background-color: rgba(250, 210, 50, 0.9) !important; font-weight: bold !important; color: black !important; border-radius: 3px; transform: scale(1.02); box-shadow: 0 2px 8px rgba(0,0,0,0.2); transition: background-color 0.1s, transform 0.1s; }
                 ::highlight(tts-current-word) { background-color: rgba(250, 210, 50, 0.9); color: black; }
@@ -6078,9 +6129,9 @@
             const uiPanel = document.createElement('div');
             uiPanel.id = 'tts-control-panel';
             uiPanel.setAttribute('data-tts-ui', 'true');
-            uiPanel.style.cssText = `position: fixed; top: 80px; left: 10%; width: 280px; max-width: calc(100vw - 24px); padding: 8px; background: rgba(0,0,0,0.7); color: #fff; font-family: Arial, sans-serif; font-size: 13px; border-radius: 6px; cursor: move; z-index: 2147483647; user-select: none; -webkit-user-select: none;`;
+            uiPanel.style.cssText = `position: fixed; top: 80px; left: 10%; width: 280px; max-width: calc(100vw - 24px); padding: 8px; background: var(--tts-ui-panel-bg); color: var(--tts-ui-panel-text); border: 1px solid var(--tts-ui-panel-border); font-family: Arial, sans-serif; font-size: 13px; border-radius: 6px; cursor: move; z-index: 2147483647; user-select: none; -webkit-user-select: none;`;
             uiPanel.innerHTML = `
-                <div style="font-weight:bold;display:flex;align-items:center;justify-content:space-between;gap:6px">
+                <div style="font-weight:bold;display:flex;align-items:center;justify-content:space-between;gap:6px;touch-action:none">
                     TTS Reader<button id="tts-overlay-handle" type="button" aria-controls="tts-overlay-controls" aria-label="Toggle reader controls">▾</button>
                 </div>
                 <div id="tts-overlay-controls">
@@ -6167,19 +6218,32 @@
                     </div>
                 </details>
                 <div style="display:flex; gap:6px; margin-top:6px;">
-                    <button id="tts-copy-transcript-btn" type="button" style="flex:1; padding:4px 8px; background: rgba(255,255,255,0.2); border: none; color: #fff; cursor: pointer; border-radius: 3px;">Copy transcript</button>
-                    <button id="tts-copy-selection-btn" type="button" style="flex:1; padding:4px 8px; background: rgba(255,255,255,0.2); border: none; color: #fff; cursor: pointer; border-radius: 3px;">Copy selection</button>
+                    <button id="tts-copy-transcript-btn" type="button" class="tts-copy-action">Copy transcript</button>
+                    <button id="tts-copy-selection-btn" type="button" class="tts-copy-action">Copy selection</button>
                 </div>
                 </div>
             `;
             document.body.appendChild(uiPanel);
+            const positionKey = 'ttsOverlayPosition';
+            try {
+                const pos = JSON.parse(localStorage.getItem(positionKey));
+                if (Number.isFinite(pos?.left) && Number.isFinite(pos?.top)) {
+                    uiPanel.style.left = pos.left + 'px';
+                    uiPanel.style.top = pos.top + 'px';
+                }
+            } catch { /* keep the default placement */ }
             this.installOverlayModes(uiPanel,
                 done => { try { done(localStorage.getItem('ttsOverlayMode')); } catch { /* storage disabled */ } },
                 mode => {
                     try { localStorage.setItem('ttsOverlayMode', mode); }
                     catch { this.showNotification('Could not save overlay mode'); }
                 },
-                () => { uiPanel.style.left = '10%'; uiPanel.style.top = '80px'; });
+                () => {
+                    uiPanel.style.left = '10%';
+                    uiPanel.style.top = '80px';
+                    try { localStorage.removeItem(positionKey); }
+                    catch { this.showNotification('Could not reset overlay position'); }
+                });
             
             const speedInput = document.getElementById('tts-speed');
             speedInput.addEventListener('input', e => {
@@ -6344,7 +6408,10 @@
                 this.copySelectionFromOverlay();
             });
             copySelectionButton.addEventListener('mousedown', e => e.stopPropagation());
-            this.makeDraggable(uiPanel);
+            this.makeDraggable(uiPanel, position => {
+                try { localStorage.setItem(positionKey, JSON.stringify(position)); }
+                catch { this.showNotification('Could not save overlay position'); }
+            });
 
             if (this.CONFIG.SHOW_DIAGNOSTICS_PANEL) {
                 const diagnostics = document.createElement('div');
@@ -6411,8 +6478,21 @@
                 }
             }
             const box = host === root ? null : host.getBoundingClientRect();
-            const top = Math.max(0, box?.top ?? 0);
+            let top = Math.max(0, box?.top ?? 0);
             let bottom = Math.min(win.innerHeight, box?.bottom ?? win.innerHeight);
+            // A fixed banner or sticky toolbar can overlap a nested scrollport.
+            // Sample its edges, ignoring our own overlay and full-height layouts.
+            const x = box ? (box.left + box.right) / 2 : win.innerWidth / 2;
+            for (const y of [top + 1, bottom - 1]) {
+                for (const layer of doc.elementsFromPoint?.(x, y) || []) {
+                    if (layer === host || layer.contains(host) || layer.closest('[data-tts-ui]')) continue;
+                    if (!['fixed', 'sticky'].includes(win.getComputedStyle(layer).position)) continue;
+                    const r = layer.getBoundingClientRect();
+                    if (r.height >= (bottom - top) / 2) continue;
+                    if (r.top <= top + 1 && r.bottom > top) top = r.bottom;
+                    if (r.bottom >= bottom - 1 && r.top < bottom) bottom = r.top;
+                }
+            }
             if (this.isChatGPTPage) {
                 const composer = this.resolveSingleton?.('composer');
                 const edge = composer?.getBoundingClientRect?.().top;
@@ -6433,12 +6513,12 @@
         },
 
         followHighlightedLine() {
+            this.placeCompactHandle?.();
             if (!this.CONFIG.AUTO_SCROLL_ENABLED || this.CONFIG.AUTO_SCROLL_MODE !== 'paragraph' ||
                 !this.canAutoScrollNow() || this.autoScrollInProgress || !this.lastSpokenElement?.isConnected) return;
             const now = Date.now();
             if (now - this.lastScrollTime < this.CONFIG.SCROLL_THROTTLE_MS) return;
-            this.lastScrollTime = now;
-            this.scrollElementToCenter(this.lastSpokenElement);
+            if (this.scrollElementToCenter(this.lastSpokenElement)) this.lastScrollTime = now;
         },
 
         scrollElementToCenter(element) {
@@ -6456,6 +6536,7 @@
                 this.autoScrollInProgress = false;
                 this.autoScrollInProgressId = null;
             }, this.CONFIG.AUTO_SCROLL_SUPPRESS_SCROLL_MS);
+            return true;
         },
 
         markUserInteraction() {
@@ -6595,11 +6676,13 @@
             }, Math.max(600, Number(durationMs) || 2500));
         },
 
-        makeDraggable(el) {
-            let isDown = false, startX, startY, origLeft, origTop;
-            el.addEventListener('mousedown', e => {
+        makeDraggable(el, onDrop) {
+            let pointer = null, startX, startY, origLeft, origTop;
+            el.addEventListener('pointerdown', e => {
+                if (pointer !== null || e.button !== 0) return;
                 if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(e.target.tagName)) return;
-                isDown = true;
+                pointer = e.pointerId;
+                el.setPointerCapture(pointer);
                 startX = e.clientX;
                 startY = e.clientY;
                 const style = window.getComputedStyle(el);
@@ -6607,12 +6690,21 @@
                 origTop = parseInt(style.top, 10);
                 e.preventDefault();
             });
-            document.addEventListener('mousemove', e => {
-                if (!isDown) return;
+            el.addEventListener('pointermove', e => {
+                if (pointer !== e.pointerId) return;
                 el.style.left = (origLeft + e.clientX - startX) + 'px';
                 el.style.top = (origTop + e.clientY - startY) + 'px';
             });
-            document.addEventListener('mouseup', () => { isDown = false; });
+            el.addEventListener('lostpointercapture', e => {
+                if (pointer !== e.pointerId) return;
+                pointer = null;
+                const rect = el.getBoundingClientRect();
+                const left = Math.max(8, Math.min(rect.left, innerWidth - rect.width - 8));
+                const top = Math.max(8, Math.min(rect.top, innerHeight - rect.height - 8));
+                el.style.left = left + 'px';
+                el.style.top = top + 'px';
+                onDrop?.({left, top});
+            });
         },
     };
 

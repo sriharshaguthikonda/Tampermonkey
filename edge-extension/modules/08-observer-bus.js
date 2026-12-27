@@ -146,7 +146,9 @@
         scheduleIdle(() => {
             if (!subscribers.has(subscriber)) return;
             try {
-                subscriber.onFlush({ addedNodes, removedCount, batchCount });
+                // Idle delivery can lag behind a navigation or stream replacement.
+                const connected = addedNodes.filter(node => node.isConnected !== false);
+                subscriber.onFlush({ addedNodes: connected, removedCount, batchCount });
             } catch (error) {
                 logSubscriberError(subscriber);
             }

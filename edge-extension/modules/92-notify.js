@@ -32,10 +32,12 @@
         },
 
         makeDraggable(el, onDrop = null) {
-            let isDown = false, startX, startY, origLeft, origTop;
-            el.addEventListener('mousedown', e => {
-                if(e.target.tagName === 'INPUT') return;
-                isDown = true;
+            let pointer = null, startX, startY, origLeft, origTop;
+            el.addEventListener('pointerdown', e => {
+                if (pointer !== null || e.button !== 0) return;
+                if (e.target.closest('input, textarea, button, select, label')) return;
+                pointer = e.pointerId;
+                el.setPointerCapture(pointer);
                 startX = e.clientX;
                 startY = e.clientY;
                 const rect = el.getBoundingClientRect();
@@ -43,14 +45,14 @@
                 origTop = rect.top;
                 e.preventDefault();
             });
-            document.addEventListener('mousemove', e => {
-                if (!isDown) return;
+            el.addEventListener('pointermove', e => {
+                if (pointer !== e.pointerId) return;
                 el.style.left = (origLeft + e.clientX - startX) + 'px';
                 el.style.top = (origTop + e.clientY - startY) + 'px';
             });
-            document.addEventListener('mouseup', () => {
-                if (!isDown) return;
-                isDown = false;
+            el.addEventListener('lostpointercapture', e => {
+                if (pointer !== e.pointerId) return;
+                pointer = null;
                 const rect = el.getBoundingClientRect();
                 const position = this.clampOverlayPosition({ left: rect.left, top: rect.top }, el);
                 el.style.left = `${position.left}px`;

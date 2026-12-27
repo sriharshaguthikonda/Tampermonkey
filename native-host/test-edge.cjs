@@ -147,6 +147,96 @@ async function fixture(owner, label) {
     await run('setup');
     return {run,until,page};
 }
+async function copyContrast(page) {
+    for (const colorScheme of ['light','dark','light']) {
+        await page.emulateMedia({colorScheme});
+        for (const id of ['tts-copy-transcript-btn','tts-copy-selection-btn']) {
+            const button = page.locator('#'+id);
+            await button.focus();
+            const result = await button.evaluate(el => {
+                const style = getComputedStyle(el);
+                const luminance = color => {
+                    const [r,g,b] = color.match(/[0-9.]+/g).map(Number).map(v => v/255)
+                        .map(c => c <= .04045 ? c/12.92 : ((c+.055)/1.055)**2.4);
+                    return .2126*r + .7152*g + .0722*b;
+                };
+                const ratio = (a,b) => (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+                const fg = luminance(style.color), bg = luminance(style.backgroundColor);
+                return { contrast:ratio(fg,bg), light:fg<bg, focus:parseFloat(style.outlineWidth),
+                    focusContrast:ratio(luminance(style.outlineColor),bg) };
+            });
+            assert.ok(result.contrast >= 4.5 && result.light === (colorScheme==='light'), JSON.stringify(result));
+            assert.ok(result.focus >= 2 && result.focusContrast >= 3, JSON.stringify(result));
+        }
+    }
+}
+
+// Use the actual extension's isolated world. Offset the usable area at both
+// ends and move the word to a later line of a very tall paragraph.
+async function readingSpace(a) {
+    const {page} = await fixture(a,'ReadingSpace');
+    try {
+        await page.emulateMedia({reducedMotion:'reduce'});
+        for (const [width, height, zoom] of [[1000,700,1],[400,330,1],[660,500,2]]) {
+            await page.setViewportSize({width,height});
+            const result = await a.worker.evaluate(async zoom => {
+                const [tab] = await chrome.tabs.query({url:'http://127.0.0.1:57319/ReadingSpace'});
+                const [entry] = await chrome.scripting.executeScript({target:{tabId:tab.id},args:[zoom],func:zoom=>{
+                    const r = window.__TTSNS.TTSReader;
+                    const main = document.querySelector('main');
+                    main.style.cssText = 'position:fixed;inset:0;overflow:auto';
+                    main.innerHTML = '<header style="position:fixed;inset:0 0 auto;height:64px">Heading</header>' +
+                        '<div style="height:900px"></div><p style="margin:0;line-height:20px;zoom:'+zoom+'">' +
+                        'Wrapped line. '.repeat(180)+'<span>Word</span></p><div style="height:1200px"></div>' +
+                        '<footer style="position:fixed;inset:auto 0 0;height:56px">Composer</footer>';
+                    const p = main.querySelector('p'), word = p.querySelector('span');
+                    const range = document.createRange();
+                    range.selectNodeContents(word);
+                    const position = y => (y-64)/(innerHeight-64-56);
+                    main.scrollTop = 0;
+                    r.scrollReadingLine(p,range);
+                    const fraction = position(range.getBoundingClientRect().bottom);
+                    const settled = main.scrollTop;
+                    r.scrollReadingLine(p,range);
+                    const jitter = main.scrollTop-settled;
+                    main.scrollTop = 0;
+                    r.scrollReadingLine(word);
+                    const span = position(word.getBoundingClientRect().bottom);
+                    main.scrollTop = 0;
+                    r.scrollReadingLine(p);
+                    const paragraph = position(p.getBoundingClientRect().top+20);
+                    main.scrollTop = 0;
+                    Object.assign(r,{continuousReadingActive:true,isPaused:false,lastSpokenElement:p,
+                        currentWordRange:range,autoScrollInProgress:false,lastScrollTime:0,userInteractingUntil:Date.now()+5000});
+                    Object.assign(r.CONFIG,{AUTO_SCROLL_MODE:'paragraph',AUTO_SCROLL_ENABLED:true});
+                    r.followHighlightedLine();
+                    const manual = main.scrollTop;
+                    r.userInteractingUntil = 0;
+                    r.CONFIG.AUTO_SCROLL_ENABLED = false;
+                    r.followHighlightedLine();
+                    const off = main.scrollTop;
+                    r.CONFIG.AUTO_SCROLL_ENABLED = true;
+                    r.scrollReadingLine(p,range);
+                    r.followHighlightedLine();
+                    const noOpTime = r.lastScrollTime;
+                    main.scrollTop = 0;
+                    r.followHighlightedLine();
+                    const followed = main.scrollTop;
+                    r.continuousReadingActive = false;
+                    return {fraction,jitter,span,paragraph,manual,off,noOpTime,followed};
+                }});
+                return entry.result;
+            }, zoom);
+            for (const key of ['fraction','span','paragraph']) {
+                assert.ok(Math.abs(result[key]-.73)<.015, JSON.stringify({width,height,zoom,result}));
+            }
+            assert.deepEqual([result.jitter,result.manual,result.off,result.noOpTime],[0,0,0,0]);
+            assert.ok(result.followed > 0, 'no-op throttled next line ' + JSON.stringify({zoom,result}));
+        }
+        console.log('PASS nested scroll, fixed bars, 200% text zoom, short window, range/span/paragraph, reduced motion and scroll guards');
+    } finally { await page.close(); }
+}
+
 async function overlayModes(a) {
     const {page}=await fixture(a,'Overlay');
     const panel=page.locator('#tts-control-panel');
@@ -155,6 +245,8 @@ async function overlayModes(a) {
     const mode=name=>panel.getByRole('button',{name,exact:true});
     await page.setViewportSize({width:320,height:540});
     await page.evaluate(()=>document.documentElement.classList.remove('tts-overlay-hidden'));
+    await page.keyboard.press('Tab');
+    await copyContrast(page);
     await mode('Keep collapsed').click();
     assert(await details.isHidden());
     await page.reload();
@@ -162,6 +254,34 @@ async function overlayModes(a) {
     await handle.waitFor();
     await details.waitFor({state:'hidden'});
     assert.equal(await handle.textContent(),'▸');
+    const collision = await a.worker.evaluate(async () => {
+        const [tab] = await chrome.tabs.query({url:'http://127.0.0.1:57319/Overlay'});
+        const [entry] = await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>{
+            const r = window.__TTSNS.TTSReader;
+            const panel = document.getElementById('tts-control-panel');
+            const word = panel.getBoundingClientRect();
+            const composer = new DOMRect(0,0,innerWidth,50);
+            const original = {isChatGPTPage:r.isChatGPTPage,resolveSingleton:r.resolveSingleton,currentWordRange:r.currentWordRange};
+            r.isChatGPTPage = true;
+            r.resolveSingleton = () => ({getBoundingClientRect:() => composer});
+            r.currentWordRange = {getClientRects:() => [word]};
+            try { r.placeCompactHandle(); } finally { Object.assign(r,original); }
+            const after = panel.getBoundingClientRect();
+            return [word,composer].some(b => b.left < after.right && b.right > after.left &&
+                b.top < after.bottom && b.bottom > after.top);
+        }});
+        return entry.result;
+    });
+    assert.equal(collision,false);
+    const cdp = await a.context.newCDPSession(page);
+    await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true});
+    const box = await handle.boundingBox();
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:box.x+7,y:box.y+7}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await details.waitFor({state:'visible'});
+    await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:false});
+    await cdp.detach();
+    await handle.press('Escape');
     await handle.press('Enter');
     assert.equal(await handle.textContent(),'▾');
     await mode('Keep open').click();
@@ -169,6 +289,16 @@ async function overlayModes(a) {
     await delay(4250);
     assert(await details.isVisible());
     const rate=await panel.locator('#tts-speed').inputValue();
+    await mode('Auto-collapse').click();
+    await delay(4100);
+    assert(await details.isVisible(), 'hover must suspend auto-collapse');
+    await page.keyboard.press('Tab');
+    await page.mouse.move(1,1);
+    await delay(4100);
+    assert(await details.isVisible(), 'keyboard focus must suspend auto-collapse');
+    await page.keyboard.press('Escape');
+    assert(await details.isHidden());
+    await handle.press('Enter');
     await mode('Reset preview').click();
     assert.equal(await mode('Auto-collapse').getAttribute('aria-pressed'),'true');
     assert.equal(await panel.locator('#tts-speed').inputValue(),rate);
@@ -176,6 +306,24 @@ async function overlayModes(a) {
     await details.waitFor({state:'hidden',timeout:6500});
     await handle.click();
     await mode('Keep open').click();
+    await page.setViewportSize({width:1100,height:880});
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const start=await panel.locator(':scope > div').first().boundingBox();
+    await page.mouse.move(start.x+18,start.y+8);
+    await page.mouse.down();
+    await page.mouse.move(484,150,{steps:6});
+    await page.mouse.up();
+    const moved=await panel.boundingBox();
+    assert.ok(moved.x>400,JSON.stringify({start,moved}));
+    await a.ui.waitForFunction(async () => {
+        const saved = await chrome.storage.sync.get('settingsByProfile');
+        return saved.settingsByProfile.local.overlayPosition?.left > 400;
+    });
+    await page.reload();
+    await page.evaluate(()=>document.documentElement.classList.remove('tts-overlay-hidden'));
+    await page.waitForFunction(()=>document.getElementById('tts-control-panel')?.getBoundingClientRect().left>400);
+    await page.setViewportSize({width:320,height:540});
+    await page.waitForFunction(()=>document.getElementById('tts-control-panel').getBoundingClientRect().right <= innerWidth);
     const rect=await panel.boundingBox();
     assert(rect.x>=0 && rect.x+rect.width<=320 && rect.y+rect.height<=540);
     await page.close();
@@ -686,6 +834,12 @@ async function main() {
     }
     console.log('PASS Edge host registration, merge, scoped uninstall, two profiles and defaults');
     if (process.env.TTS_WORKER_TEST==='only') return serviceWorkerRestart(a,b);
+    if (process.env.TTS_OVERLAY_ONLY) {
+        await readingSpace(a);
+        await overlayModes(a);
+        assert.deepEqual(errors,[]);
+        return;
+    }
     await delayedReverts(a);
     await suspendedLookahead(a);
     await failedServerReply(a,b);
@@ -695,7 +849,7 @@ async function main() {
         return await streamedReply(a,true);
     }
     await overlayModes(a);
-    if (process.env.TTS_OVERLAY_ONLY) return;
+    await readingSpace(a);
     await completion(a,b);
     await streamedReply(a);
     await mutedTab(a);

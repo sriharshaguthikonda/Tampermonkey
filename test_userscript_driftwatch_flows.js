@@ -63,7 +63,7 @@ async function loadUserscript(html, url, options = {}) {
     const source = fs.readFileSync(scriptPath, 'utf8')
         .replace(
             '    const startTTSReader = () => { TTSReader.init(); };',
-            '    window.__TTSReaderForTest = TTSReader;\n    const startTTSReader = () => { TTSReader.init(); };'
+            '    window.__TTSReaderForTest = TTSReader; window.__testBus = readerModules.observerBus;\n    const startTTSReader = () => { TTSReader.init(); };'
         );
     assert.ok(source.includes('window.__TTSReaderForTest'), 'userscript tail anchor must match the loader replace');
     // Uncaught errors (boot exceptions included) surface as jsdomError events on
@@ -346,6 +346,19 @@ async function testWrappedExchangeInsertionSchedulesAutoRead() {
     wrapper.querySelector('p').appendChild(own);
     await new Promise(resolve => setTimeout(resolve, 400));
     assert.strictEqual(scheduled, 1, 'the reader cannot wake itself');
+    const idle = [], delivered = [];
+    window.requestIdleCallback = callback => idle.push(callback);
+    const unsubscribe = window.__testBus.subscribe({
+        debounceMs:5, onFlush:batch => delivered.push(...batch.addedNodes)
+    });
+    const transient = document.createElement('p');
+    wrapper.appendChild(transient);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.ok(idle.length);
+    transient.remove();
+    idle.splice(0).forEach(fn => fn());
+    assert.ok(!delivered.includes(transient), 'detached before idle delivery');
+    unsubscribe();
     reader.autoReadBusUnsubscribe();
     reader.paragraphBusUnsubscribe();
     reader.copyBusUnsubscribe();

@@ -31,27 +31,50 @@
             const controls = panel.querySelector('#tts-overlay-controls');
             const bar = controls.firstElementChild;
             const buttons = bar.querySelectorAll('[data-mode]');
-            const width = panel.style.width;
+            let width = panel.style.width;
             let mode = 'auto', timer, hovering = false, dragging = false, edited = false;
-            panel.style.maxHeight = 'calc(100vh - 32px)';
+            panel.style.boxSizing = 'border-box';
+            panel.style.maxHeight = 'calc(100vh - 16px)';
+            panel.style.maxWidth = 'calc(100vw - 16px)';
             panel.style.overflowY = 'auto';
 
+            // Keep the compact handle clear of the word and composer without
+            // overwriting a saved drag position. Avoid moving a focused handle.
+            const place = () => {
+                if (!panel.isConnected || dragging) return;
+                const rect = panel.getBoundingClientRect();
+                const right = Math.max(8, innerWidth - rect.width - 8);
+                const bottom = Math.max(8, innerHeight - rect.height - 8);
+                let left = Math.max(8, Math.min(rect.left, right));
+                let top = Math.max(8, Math.min(rect.top, bottom));
+                if (controls.hidden && !hovering && !handle.matches(':focus-visible')) {
+                    const word = this.currentWordRange?.getClientRects?.()[0] ||
+                        this.currentWordSpan?.getBoundingClientRect?.();
+                    const composer = this.isChatGPTPage && this.resolveSingleton?.('composer');
+                    const avoid = [word, composer?.getBoundingClientRect?.()].filter(Boolean);
+                    const clear = ([x, y]) => avoid.every(r => x >= r.right || y >= r.bottom ||
+                        x + rect.width <= r.left || y + rect.height <= r.top);
+                    [left, top] = [[left,top],[8,8],[right,8],[8,bottom],[right,bottom]].find(clear) || [left,top];
+                }
+                panel.style.left = left + 'px';
+                panel.style.top = top + 'px';
+            };
+            this.placeCompactHandle = () => { if (controls.hidden) place(); };
+            window.addEventListener('resize', place);
             const show = expanded => {
+                if (!controls.hidden) width = panel.style.width;
                 controls.hidden = !expanded;
                 handle.setAttribute('aria-expanded', String(expanded));
                 handle.textContent = expanded ? '▾' : '▸';
                 panel.style.width = expanded ? width : '114px';
                 panel.scrollTop = 0;
-                // Measure only the current layout. Never save a temporary clamp.
-                const rect = panel.getBoundingClientRect();
-                panel.style.left = Math.max(8, Math.min(rect.left, innerWidth - rect.width - 8)) + 'px';
-                panel.style.top = Math.max(8, Math.min(rect.top, innerHeight - rect.height - 8)) + 'px';
+                place();
             };
             const arm = () => {
                 clearTimeout(timer);
                 if (mode === 'open' || controls.hidden || hovering || dragging) return;
                 timer = setTimeout(() => {
-                    if (panel.isConnected && !panel.querySelector(':focus-visible')) show(false);
+                    if (panel.isConnected && !panel.querySelector(':focus-visible, input:focus, select:focus, textarea:focus')) show(false);
                 }, 4000);
             };
             const select = value => {
@@ -83,13 +106,14 @@
                 save(mode);
             });
             panel.addEventListener('pointerenter', e => { hovering = e.pointerType !== 'touch'; arm(); });
-            panel.addEventListener('pointerleave', () => { hovering = false; arm(); });
+            panel.addEventListener('pointerleave', () => { hovering = false; arm(); this.placeCompactHandle(); });
             panel.addEventListener('pointerdown', () => {
                 if (dragging) return;
                 dragging = true;
                 clearTimeout(timer);
                 const released = () => {
                     dragging = false;
+                    place();
                     window.removeEventListener('pointerup', released, true);
                     window.removeEventListener('pointercancel', released, true);
                     arm();
@@ -105,6 +129,11 @@
                     handle.focus({preventScroll:true});
                 }
             });
+            this.setOverlayMode = value => {
+                edited = true;
+                select(value);
+                if (controls.hidden && controls.contains(document.activeElement)) handle.focus({preventScroll:true});
+            };
             select('auto');
             load(value => { if (!edited && value) select(value); });
         },
@@ -140,6 +169,26 @@
                     }
                 }
                 /* ... (highlighting styles are the same) ... */
+                #tts-control-panel {
+                    color-scheme: light dark;
+                    --tts-ui-panel-bg: light-dark(#fff, #161b22);
+                    --tts-ui-panel-text: light-dark(#111827, #f3f4f6);
+                    --tts-ui-panel-border: light-dark(#aab5c4, #586779);
+                }
+                #tts-control-panel .tts-copy-action {
+                    flex: 1;
+                    padding: 5px 8px;
+                    border: 1px solid var(--tts-ui-panel-border);
+                    border-radius: 5px;
+                    background: light-dark(#e8f0fe, #283d59);
+                    color: light-dark(#123d77, #e4efff);
+                    font: inherit;
+                    cursor: pointer;
+                }
+                #tts-control-panel :focus-visible {
+                    outline: 2px solid light-dark(#174ea6, #9ec5ff) !important;
+                    outline-offset: 2px;
+                }
                 .tts-current-sentence { background-color: rgba(46, 204, 113, 0.08) !important; box-shadow: inset 4px 0 0 #2ecc71 !important; transition: background-color 0.3s, box-shadow 0.3s; }
                 .tts-current-word { background-color: rgba(250, 210, 50, 0.9) !important; font-weight: bold !important; color: black !important; border-radius: 3px; transform: scale(1.02); box-shadow: 0 2px 8px rgba(0,0,0,0.2); transition: background-color 0.1s, transform 0.1s; }
                 ::highlight(tts-current-word) { background-color: rgba(250, 210, 50, 0.9); color: black; }
@@ -195,7 +244,7 @@
             uiPanel.setAttribute('data-tts-ui', 'true');
             uiPanel.style.cssText = `position: fixed; top: 80px; left: 10%; width: 180px; padding: 8px; background: var(--tts-ui-panel-bg); color: var(--tts-ui-panel-text); border: 1px solid var(--tts-ui-panel-border); font-family: Arial, sans-serif; font-size: 13px; border-radius: 6px; cursor: move; z-index: 2147483647; user-select: none; -webkit-user-select: none;`;
             uiPanel.innerHTML = `
-                <div style="font-weight:bold;display:flex;align-items:center;justify-content:space-between;gap:6px">
+                <div style="font-weight:bold;display:flex;align-items:center;justify-content:space-between;gap:6px;touch-action:none">
                     TTS Reader<button id="tts-overlay-handle" type="button" aria-controls="tts-overlay-controls" aria-label="Toggle reader controls">▾</button>
                 </div>
                 <div id="tts-overlay-controls">
@@ -228,8 +277,8 @@
                     <input type="number" id="tts-click-skip-words" min="0" step="1" value="${this.CONFIG.CLICK_START_SKIP_WORDS}" style="width:72px; padding:2px; background: rgba(0,0,0,0.8); color:#fff; border:1px solid rgba(255,255,255,0.25); border-radius:3px;">
                 </div>
                 <div style="display:flex; gap:6px; margin-top:6px;">
-                    <button id="tts-copy-transcript-btn" type="button" style="flex:1; padding:4px 8px; background: rgba(255,255,255,0.2); border: none; color: #fff; cursor: pointer; border-radius: 3px;">Copy transcript</button>
-                    <button id="tts-copy-selection-btn" type="button" style="flex:1; padding:4px 8px; background: rgba(255,255,255,0.2); border: none; color: #fff; cursor: pointer; border-radius: 3px;">Copy selection</button>
+                    <button id="tts-copy-transcript-btn" type="button" class="tts-copy-action">Copy transcript</button>
+                    <button id="tts-copy-selection-btn" type="button" class="tts-copy-action">Copy selection</button>
                 </div>
                 </div>
             `;
