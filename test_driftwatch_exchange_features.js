@@ -359,6 +359,13 @@ async function testObserverBusDeliversExchangeScopedBatches() {
     assert.strictEqual(batches[0].exchanges.length, 1, 'batch must carry exactly one exchange');
     assert.strictEqual(batches[0].exchanges[0], exchangeEl, 'batch must carry the touched exchange');
 
+    // A button inserted into a real exchange must not wake the assistant observer.
+    const button = document.createElement('button');
+    button.dataset.ttsUi = 'true';
+    assistantUnit.append(button);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.strictEqual(batches.length, 1, 'owned UI inside an exchange must stay quiet');
+
     // A single added wrapper can contain a newly rendered exchange.
     const wrapper = document.createElement('div');
     wrapper.innerHTML = exchangeMarkup('wrapped');

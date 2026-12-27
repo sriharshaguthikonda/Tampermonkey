@@ -51,7 +51,13 @@
                 this.busy = !!(m.state?.active || m.state?.blocked);
                 if (m.health !== 'online') return this.offline(m.health);
                 this.health = 'online';
+                const previousMissing = this.missing;
                 this.missing = new Set(m.state.items.filter(i=>!i.online && i.profile===m.profile).map(i=>i.id));
+                // Sync may have arrived before the missing IDs. An already
+                // rendered conversation needs no further DOM mutations.
+                if (r.isChatGPTPage && [...this.missing].some(id => !previousMissing?.has(id) && !this.refs.has(id))) {
+                    this.restore();
+                }
                 const known = new Set(m.state.items.map(i=>i.id));
                 for (const [id,ref] of this.refs) {
                     if (ref.registered && !known.has(id) && this.grant?.item.id !== id) this.refs.delete(id);

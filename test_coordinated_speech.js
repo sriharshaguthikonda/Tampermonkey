@@ -33,6 +33,22 @@ function setup() {
     return {reader,node,sent,receive,disconnect,context};
 }
 (async()=>{
+    // On reload the sync handshake can precede the first state with an
+    // offline item. A fully hydrated page need not produce any more mutations.
+    {
+        const {reader,node,sent,receive} = setup();
+        reader.exchanges = () => [{}];
+        reader.resolveInExchange = () => node;
+        reader.channel.key = async () => 'waiting';
+        receive({op:'sync'});
+        const state = {op:'state',health:'online',profile:'profileA1',
+            state:{items:[{id:'waiting',profile:'profileA1',online:false}]}};
+        receive(state);
+        receive(state);
+        await delay(50);
+        assert.equal(sent.filter(m => m.op === 'bind').length, 1, 'restore a static page on first missing state');
+        assert.equal(sent.filter(m => m.op === 'ready').length, 0);
+    }
     const moduleText=fs.readFileSync(__dirname+'/edge-extension/speech-events.js','utf8');
     const events=await import('data:text/javascript;base64,'+Buffer.from(moduleText).toString('base64'));
     const secret={profile:'private-profile',token:'private-grant',tab:12345678,kind:'private',

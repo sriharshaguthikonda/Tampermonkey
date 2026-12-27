@@ -183,3 +183,30 @@ reader.advanceReplyStream();
 assert.equal(reader.replyStream,null); // the paragraph is gone, so the stream stops
 assert.deepEqual(gapSpoken,['Follow three','Next','And a fra','Follow three','Follow three','Follow three']);
 console.log('PASS streaming cursor, gap-trimmed sentence ends, userscript parity, stale callbacks, rewrite and navigation, a vanished paragraph');
+
+// Exercise both real queue builders. A stream must never enqueue the next
+// (possibly unfinished) paragraph. When the stream ends, restore lookahead.
+for (const edge of [true, false]) {
+    const source = edge ? fs.readFileSync('edge-extension/modules/75-queue.js','utf8') : script;
+    const lookahead = edge ? methodSource(fs.readFileSync('edge-extension/modules/35-server-tts.js','utf8'), 'getEffectiveQueueLookahead') : '';
+    const queue = vm.runInNewContext('({' + lookahead + methodSource(source, 'queueFromIndex') + '})', {clearTimeout});
+    const starts = [];
+    Object.assign(queue, {
+        queuedParagraphs:new Set(), queuedStartOffsets:new Map(), chunkedParagraphState:new Map(),
+        CONFIG:{QUEUE_LOOKAHEAD:2}, paragraphsList:[{}, {}, {}, {}],
+        advancePlaybackSession(){}, cancelActiveSpeechQueue(){}, logPlaybackGuardEvent(){},
+        enqueueParagraph(index){ starts.push(index); }
+    });
+    queue.replyStream = {};
+    queue.queueFromIndex(1);
+    assert.deepEqual(starts.splice(0), [1]);
+    queue.replyStream = null;
+    if (edge) {
+        queue.coordinated = () => true;
+        queue.queueFromIndex(1);
+        assert.deepEqual(starts.splice(0), [1]);
+        queue.coordinated = () => false;
+    }
+    queue.queueFromIndex(1);
+    assert.deepEqual(starts, [1,2,3]);
+}

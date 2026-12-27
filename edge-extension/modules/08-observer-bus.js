@@ -1,11 +1,10 @@
-(function () {
+(function installObserverBus(ns) {
     'use strict';
 
     // Issue #12: one filtered body observer prevents ChatGPT hydration from
     // fanning out across many expensive document-wide MutationObservers.
     // Subscribers receive debounced, relevant mutation batches off the hot path.
 
-    const ns = window.__TTSNS;
     if (!ns) {
         console.error('[TTSReader] __TTSNS not initialized — load order broken');
         return;
@@ -102,7 +101,7 @@
             try {
                 return Boolean(subscriber.relevant(element));
             } catch (error) {
-                logSubscriberError(subscriber, error);
+                logSubscriberError(subscriber);
                 return false;
             }
         }
@@ -118,17 +117,11 @@
         setTimeout(callback, 32);
     }
 
-    function logSubscriberError(subscriber, error) {
-        const details = {
-            subscriber: subscriber && subscriber.name ? subscriber.name : 'anonymous',
-            error: error && error.message ? error.message : String(error),
-            stack: error && error.stack ? error.stack : ''
-        };
-        if (ns.diagnostics && typeof ns.diagnostics.log === 'function') {
-            ns.diagnostics.log('error', 'Observer bus subscriber failed', details);
-            return;
-        }
-        console.error('[TTSReader] Observer bus subscriber failed', details);
+    function logSubscriberError(subscriber) {
+        // Exceptions can include page content. Report only the failing subscription.
+        const details = { subscriber: subscriber.name };
+        if (ns.diagnostics?.log) ns.diagnostics.log('error', 'Observer bus subscriber failed', details);
+        else console.error('[TTSReader] Observer bus subscriber failed', details);
     }
 
     function clearSubscriberTimers(subscriber) {
@@ -151,10 +144,11 @@
         if (addedNodes.length === 0 && removedCount === 0 && batchCount === 0) return;
 
         scheduleIdle(() => {
+            if (!subscribers.has(subscriber)) return;
             try {
                 subscriber.onFlush({ addedNodes, removedCount, batchCount });
             } catch (error) {
-                logSubscriberError(subscriber, error);
+                logSubscriberError(subscriber);
             }
         });
     }
@@ -187,11 +181,12 @@
             if (isExtensionOwned(mutation.target)) continue;
             const candidates = [];
             const targetElement = getElement(mutation.target);
-            if (targetElement && !isExtensionOwned(targetElement)) candidates.push(targetElement);
+            let added = false;
             let removedCount = 0;
 
             for (const node of Array.from(mutation.addedNodes || [])) {
                 if (isExtensionOwned(node)) continue;
+                added = true;
                 const element = getElement(node);
                 if (element) candidates.push(element);
             }
@@ -199,7 +194,10 @@
                 if (isExtensionOwned(node)) continue;
                 removedCount += 1;
             }
-            if (candidates.length === 0 && removedCount === 0) continue;
+            // Ignore a change made entirely by our own UI, even when the parent
+            // is a real exchange. Its parent alone is not evidence of new text.
+            if (!added && !removedCount) continue;
+            if (targetElement) candidates.push(targetElement);
             subscribers.forEach((subscriber) => queueForSubscriber(subscriber, candidates, removedCount));
         }
     }
@@ -301,4 +299,4 @@
         exchangeFor,
         stop
     };
-})();
+})(window.__TTSNS);

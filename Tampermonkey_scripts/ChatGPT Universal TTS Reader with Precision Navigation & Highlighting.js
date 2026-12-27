@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         *** ChatGPT Universal TTS Reader with Precision Navigation & Highlighting (Ignore Content Root)
 // @namespace    http://tampermonkey.net/
-// @version      3.29
+// @version      3.30
 // @description  TTS reader skips designated UI elements under #content-root
 // @author       Your Name (updated by AI)
 // @run-at       document-start
@@ -946,6 +946,370 @@
     // (See refactor_plan.md section B.1 for the canonical section list.)
     // =============================================================================
 
+    // Same observer implementation as Edge, with a private namespace.
+    const readerModules = {};
+(function installObserverBus(ns) {
+    'use strict';
+
+    // Issue #12: one filtered body observer prevents ChatGPT hydration from
+    // fanning out across many expensive document-wide MutationObservers.
+    // Subscribers receive debounced, relevant mutation batches off the hot path.
+
+    if (!ns) {
+        console.error('[TTSReader] __TTSNS not initialized — load order broken');
+        return;
+    }
+
+    const IGNORE_SELECTOR = [
+        '.tmx-copy-row',
+        '.tmx-copy-button',
+        '[data-tmx-control]',
+        '[data-tts-ui]',
+        '[data-tts-word="1"]',
+        '.tts-current-sentence',
+        '.tts-current-word',
+        '.tts-navigation-focus',
+        '.tts-focus-fade-out',
+        '#tts-pointer',
+        '#tts-control-panel',
+        '#tts-diagnostics-panel',
+        '#tts-progress-panel',
+        '#tts-navigation-trail',
+        '#tts-notification-popup'
+    ].join(', ');
+
+    const subscribers = new Set();
+    let observer = null;
+    let waitingForBody = false;
+    const ELEMENT_NODE = 1;
+
+    function getElement(node) {
+        if (!node) return null;
+        if (node.nodeType === ELEMENT_NODE) return node;
+        return node.parentElement || null;
+    }
+
+    function isExtensionOwned(node) {
+        const element = getElement(node);
+        if (!element) return false;
+        try {
+            if (element.matches && element.matches(IGNORE_SELECTOR)) return true;
+            if (element.closest && element.closest(IGNORE_SELECTOR)) return true;
+        } catch (_error) {
+            return false;
+        }
+        return false;
+    }
+
+    function selectorMatches(element, selector) {
+        if (!element || !selector) return false;
+        try {
+            if (element.matches && element.matches(selector)) return true;
+            if (element.closest && element.closest(selector)) return true;
+            if (element.querySelector && element.querySelector(selector)) return true;
+        } catch (_error) {
+            return false;
+        }
+        return false;
+    }
+
+    // S3.3: map an arbitrary node to the exchange element containing it by walking
+    // up to the element present in 23-resolution's exchanges() — never a hardcoded
+    // site attribute. When driftwatch or the resolution helpers are unavailable this
+    // returns null and exchange subscriptions stay quiet (fail-soft, D7).
+    function exchangeFor(node) {
+        const reader = ns.TTSReader;
+        if (!reader || typeof reader.exchangeForElement !== 'function') return null;
+        try {
+            return reader.exchangeForElement(node);
+        } catch (_error) {
+            return null;
+        }
+    }
+
+    // Exchanges an added node touches: the one containing it, else every exchange it
+    // contains (an inserted wrapper can carry whole exchanges). exchanges() is
+    // tick-memoized in 23-resolution.js, so a batch shares one enumeration.
+    // ponytail: O(exchanges) contains() checks for nodes outside every exchange.
+    function exchangesTouchedBy(node, seen) {
+        const containing = exchangeFor(node);
+        if (containing) return [containing];
+        const reader = ns.TTSReader;
+        if (!node || typeof node.contains !== 'function' || !reader || typeof reader.exchanges !== 'function') return [];
+        try {
+            // Only NEW exchanges count through containment: a mutation target such as the
+            // list container or body contains every exchange already on the page.
+            return reader.exchanges().filter((exchangeEl) => !seen.has(exchangeEl) && node.contains(exchangeEl));
+        } catch (_error) {
+            return [];
+        }
+    }
+
+    function isRelevantForSubscriber(element, subscriber) {
+        if (!element || element.isConnected === false || isExtensionOwned(element)) return false;
+        if (typeof subscriber.relevant === 'function') {
+            try {
+                return Boolean(subscriber.relevant(element));
+            } catch (error) {
+                logSubscriberError(subscriber);
+                return false;
+            }
+        }
+        if (subscriber.selector) return selectorMatches(element, subscriber.selector);
+        return true;
+    }
+
+    function scheduleIdle(callback) {
+        if (typeof requestIdleCallback === 'function') {
+            requestIdleCallback(callback, { timeout: 250 });
+            return;
+        }
+        setTimeout(callback, 32);
+    }
+
+    function logSubscriberError(subscriber) {
+        // Exceptions can include page content. Report only the failing subscription.
+        const details = { subscriber: subscriber.name };
+        if (ns.diagnostics?.log) ns.diagnostics.log('error', 'Observer bus subscriber failed', details);
+        else console.error('[TTSReader] Observer bus subscriber failed', details);
+    }
+
+    function clearSubscriberTimers(subscriber) {
+        if (subscriber.debounceTimer) clearTimeout(subscriber.debounceTimer);
+        if (subscriber.maxWaitTimer) clearTimeout(subscriber.maxWaitTimer);
+        subscriber.debounceTimer = null;
+        subscriber.maxWaitTimer = null;
+    }
+
+    function flushSubscriber(subscriber) {
+        clearSubscriberTimers(subscriber);
+        const addedNodes = Array.from(subscriber.pendingAdded)
+            .filter((element) => element && element.isConnected !== false && isRelevantForSubscriber(element, subscriber));
+        const removedCount = subscriber.pendingRemovedCount;
+        const batchCount = subscriber.pendingBatchCount;
+        subscriber.pendingAdded.clear();
+        subscriber.pendingRemovedCount = 0;
+        subscriber.pendingBatchCount = 0;
+        subscriber.firstQueuedAt = 0;
+        if (addedNodes.length === 0 && removedCount === 0 && batchCount === 0) return;
+
+        scheduleIdle(() => {
+            if (!subscribers.has(subscriber)) return;
+            try {
+                subscriber.onFlush({ addedNodes, removedCount, batchCount });
+            } catch (error) {
+                logSubscriberError(subscriber);
+            }
+        });
+    }
+
+    function scheduleFlush(subscriber) {
+        if (subscriber.debounceTimer) clearTimeout(subscriber.debounceTimer);
+        subscriber.debounceTimer = setTimeout(() => flushSubscriber(subscriber), subscriber.debounceMs);
+        if (!subscriber.maxWaitTimer) {
+            subscriber.maxWaitTimer = setTimeout(() => flushSubscriber(subscriber), subscriber.maxWaitMs);
+        }
+    }
+
+    function queueForSubscriber(subscriber, candidates, removedCount) {
+        let hasRelevantAddition = false;
+        for (const candidate of candidates) {
+            if (!isRelevantForSubscriber(candidate, subscriber)) continue;
+            subscriber.pendingAdded.add(candidate);
+            hasRelevantAddition = true;
+        }
+        if (!hasRelevantAddition && removedCount === 0) return;
+        subscriber.pendingRemovedCount += removedCount;
+        subscriber.pendingBatchCount += 1;
+        if (!subscriber.firstQueuedAt) subscriber.firstQueuedAt = Date.now();
+        scheduleFlush(subscriber);
+    }
+
+    function handleMutations(mutations) {
+        if (subscribers.size === 0) return;
+        for (const mutation of mutations) {
+            if (isExtensionOwned(mutation.target)) continue;
+            const candidates = [];
+            const targetElement = getElement(mutation.target);
+            let added = false;
+            let removedCount = 0;
+
+            for (const node of Array.from(mutation.addedNodes || [])) {
+                if (isExtensionOwned(node)) continue;
+                added = true;
+                const element = getElement(node);
+                if (element) candidates.push(element);
+            }
+            for (const node of Array.from(mutation.removedNodes || [])) {
+                if (isExtensionOwned(node)) continue;
+                removedCount += 1;
+            }
+            // Ignore a change made entirely by our own UI, even when the parent
+            // is a real exchange. Its parent alone is not evidence of new text.
+            if (!added && !removedCount) continue;
+            if (targetElement) candidates.push(targetElement);
+            subscribers.forEach((subscriber) => queueForSubscriber(subscriber, candidates, removedCount));
+        }
+    }
+
+    function startObserver() {
+        if (observer || subscribers.size === 0) return;
+        if (!document.body) {
+            if (!waitingForBody) {
+                waitingForBody = true;
+                document.addEventListener('DOMContentLoaded', () => {
+                    waitingForBody = false;
+                    startObserver();
+                }, { once: true });
+            }
+            return;
+        }
+        observer = new MutationObserver(handleMutations);
+        observer.observe(document.body, { childList: true, subtree: true });
+    }
+
+    function stop() {
+        if (observer) {
+            observer.disconnect();
+            observer = null;
+        }
+        subscribers.forEach((subscriber) => clearSubscriberTimers(subscriber));
+        subscribers.clear();
+    }
+
+    ns.observerBus = {
+        subscribe(options = {}) {
+            const subscriber = {
+                name: typeof options.name === 'string' && options.name ? options.name : 'anonymous',
+                selector: typeof options.selector === 'string' && options.selector ? options.selector : '',
+                relevant: typeof options.relevant === 'function' ? options.relevant : null,
+                onFlush: typeof options.onFlush === 'function' ? options.onFlush : null,
+                debounceMs: Math.max(0, Number(options.debounceMs) || 200),
+                maxWaitMs: Math.max(1, Number(options.maxWaitMs) || 1000),
+                pendingAdded: new Set(),
+                pendingRemovedCount: 0,
+                pendingBatchCount: 0,
+                firstQueuedAt: 0,
+                debounceTimer: null,
+                maxWaitTimer: null
+            };
+            if (!subscriber.onFlush) {
+                throw new Error('observerBus.subscribe requires onFlush');
+            }
+            subscribers.add(subscriber);
+            startObserver();
+            return () => {
+                clearSubscriberTimers(subscriber);
+                subscribers.delete(subscriber);
+                if (subscribers.size === 0 && observer) {
+                    observer.disconnect();
+                    observer = null;
+                }
+            };
+        },
+
+        // S3.3: subscribe to exchangeRoot/assistantUnit change batches. Same options
+        // shape as subscribe() (minus selector/relevant — relevance IS exchange
+        // membership); the own-UI noise filter still applies because it rides the
+        // same subscriber machinery. onExchangeChange receives the DISTINCT exchange
+        // elements touched in the batch — per-exchange anchors (assistantUnit,
+        // assistantMarkdownRoot, ...) are then resolved by the feature with the
+        // exchange as scope (Resolution model R1).
+        subscribeExchanges(options = {}) {
+            // onExchangeChange gets the exchanges a batch touched: the one containing a
+            // mutated node, plus exchanges that newly appeared inside an inserted subtree.
+            const onExchangeChange = typeof options.onExchangeChange === 'function' ? options.onExchangeChange : null;
+            if (!onExchangeChange) {
+                throw new Error('observerBus.subscribeExchanges requires onExchangeChange');
+            }
+            const seen = new WeakSet();
+            try {
+                const reader = ns.TTSReader;
+                if (reader && typeof reader.exchanges === 'function') reader.exchanges().forEach((exchangeEl) => seen.add(exchangeEl));
+            } catch (_error) {
+                // Fail soft: an empty seen set only means the first batch reports every exchange once.
+            }
+            return ns.observerBus.subscribe({
+                name: typeof options.name === 'string' && options.name ? `${options.name}:exchanges` : 'anonymous:exchanges',
+                relevant: (element) => exchangesTouchedBy(element, seen).length > 0,
+                debounceMs: options.debounceMs,
+                maxWaitMs: options.maxWaitMs,
+                onFlush: ({ addedNodes, removedCount, batchCount }) => {
+                    const touched = new Set();
+                    addedNodes.forEach((element) => {
+                        exchangesTouchedBy(element, seen).forEach((exchangeEl) => touched.add(exchangeEl));
+                    });
+                    touched.forEach((exchangeEl) => seen.add(exchangeEl));
+                    if (touched.size === 0 && removedCount === 0 && batchCount === 0) return;
+                    onExchangeChange({ exchanges: Array.from(touched), removedCount, batchCount });
+                }
+            });
+        },
+
+        exchangeFor,
+        stop
+    };
+})(readerModules);
+
+    // In-memory diagnostics only. Never collect page text, locations, exception
+    // details or utterances. Export the latest 100 events, as in Edge.
+    const diagnostics = readerModules.diagnostics = (() => {
+        const entries = [];
+        const debugKey = 'chatgptTtsDebug';
+        const events = new Set(['Reader ready', 'Startup step failed', 'Preference read failed',
+            'Preference write failed', 'Speech failed', 'Long task observed', 'Observer bus subscriber failed']);
+        let override;
+        let longTasks;
+        function enabled() {
+            if (override !== undefined) return override;
+            try {
+                const saved = localStorage.getItem(debugKey);
+                if (saved === 'true' || saved === 'false') return saved === 'true';
+            } catch { /* storage can be disabled */ }
+            return TTSReader.CONFIG.DEBUG_LOGGING;
+        }
+        function log(level, event, metrics = {}) {
+            if (!events.has(event) || !['info','debug','warn','error'].includes(level)) return;
+            if (level !== 'warn' && level !== 'error' && !enabled()) return;
+            const details = {};
+            for (const key of ['step','duration','paragraphCount','index']) {
+                if (Number.isFinite(metrics?.[key])) details[key] = metrics[key];
+            }
+            entries.push({ts:Date.now(), level, event, details});
+            if (entries.length > 500) entries.shift();
+            console[level]('[TTSReader]', event, details);
+        }
+        function watch() {
+            longTasks?.disconnect();
+            longTasks = null;
+            if (!enabled() || !window.PerformanceObserver?.supportedEntryTypes?.includes('longtask')) return;
+            try {
+                longTasks = new PerformanceObserver(list => {
+                    for (const entry of list.getEntries()) {
+                        log('debug', 'Long task observed', {duration:Math.round(entry.duration)});
+                    }
+                });
+                longTasks.observe({entryTypes:['longtask']});
+            } catch { /* optional diagnostic */ }
+        }
+        function setDebug(value) {
+            override = value;
+            try { localStorage.setItem(debugKey, String(value)); } catch { /* session only */ }
+            watch();
+        }
+        function getDiagnostics() {
+            return {
+                env: {channel:'userscript', savedAt:new Date().toISOString(), visibility:document.visibilityState},
+                diagnosticsDebugEnabled: enabled(),
+                reader: {ttsActive:!!TTSReader.ttsActive, isPaused:!!TTSReader.isPaused,
+                    paragraphCount:TTSReader.paragraphsList.length},
+                buffer: entries.slice(-100).map(entry => ({...entry, details:{...entry.details}}))
+            };
+        }
+        return {log, watch, getDiagnostics, enable:() => setDebug(true), disable:() => setDebug(false)};
+    })();
+    window.__TTSDiag = diagnostics;
+
     const TTSReader = {
         speechSynthesis: window.speechSynthesis,
         ttsActive: false,
@@ -966,7 +1330,7 @@
         pointerLoopId: null,
         paragraphsList: [],
         queuedParagraphs: new Set(),
-        paragraphObserver: null,
+        paragraphBusUnsubscribe: null,
         paragraphsDirty: true,
         currentParagraphIndex: -1,
         pendingNavIndex: -1,
@@ -981,7 +1345,7 @@
         lastUtteranceEndTime: 0,
         lastGapMs: null,
         lastWrapMs: null,
-        autoReadObserver: null,
+        autoReadBusUnsubscribe: null,
         autoReadDebounceId: null,
         lastAutoReadMessageElement: null,
         lastAutoReadTriggeredAt: 0,
@@ -994,7 +1358,7 @@
         waitForMoreTimeoutId: null,
         waitForMoreSince: 0,
         waitForMoreNextIndex: -1,
-        copyObserver: null,
+        copyBusUnsubscribe: null,
         smartCopyCopyHandler: null,
         isChatGPTPage: false,
         processedParagraph: { element: null, originalHTML: '', wordSpans: [], wordRanges: [], wordOffsets: [], wordLengths: [], wordTexts: [], usesCssHighlights: false },
@@ -1048,6 +1412,7 @@
             SAVED_HTML_USER_DETECTION: true,
             PREWRAP_IDLE_TIMEOUT_MS: 250,
             DEFERRED_REVERT_IDLE_MS: 250,
+            DEBUG_LOGGING: false,
             SHOW_DIAGNOSTICS_PANEL: true,
             AUTO_READ_NEW_MESSAGES: false,
             AUTO_READ_START_SKIP_AMOUNT: 0,
@@ -1321,19 +1686,32 @@
         // =============================================================================
 
         init() {
-            this.detectContext();
-            this.loadSmartCopySettings();
-            this.loadStartReadSettings();
-            this.saveSmartCopySettings();
-            this.waitForPageLoad();
-            this.createUI();
-            this.setupEventListeners();
-            this.loadVoices();
-            this.initParagraphObserver();
-            this.initSmartCopyEnhancements();
-            if (this.isChatGPTPage) {
-                this.initAutoReadObserver();
-            }
+            if (this.initStarted) return;
+            this.initStarted = true;
+            const steps = [
+                () => this.detectContext(),
+                () => this.loadSmartCopySettings(),
+                () => this.loadStartReadSettings(),
+                () => this.saveSmartCopySettings(),
+                () => this.waitForPageLoad(),
+                () => this.createUI(),
+                () => this.setupEventListeners(),
+                () => this.loadVoices().then(() => this.syncVoiceSettingsUI()),
+                () => this.initParagraphObserver(),
+                () => this.initSmartCopyEnhancements(),
+                () => this.isChatGPTPage && this.initAutoReadObserver(),
+                () => diagnostics.watch()
+            ];
+            steps.forEach((start, step) => {
+                const failure = () => diagnostics.log('error', 'Startup step failed', {step});
+                try { start()?.catch?.(failure); } catch { failure(); }
+            });
+            diagnostics.log('info', 'Reader ready', {paragraphCount:this.paragraphsList.length});
+        },
+
+        storePreferences(key, payload) {
+            try { localStorage.setItem(key, JSON.stringify(payload)); }
+            catch { diagnostics.log('warn', 'Preference write failed'); }
         },
 
         detectContext() {
@@ -1370,7 +1748,7 @@
                     this.CONFIG.COPY_BUTTON_ENABLED = parsed.copyButtonEnabled;
                 }
             } catch (error) {
-                console.warn('Unable to restore smart copy settings.', error);
+                diagnostics.log('warn', 'Preference read failed');
             }
         },
 
@@ -1381,7 +1759,7 @@
                 copyFormat: this.CONFIG.COPY_FORMAT,
                 copyButtonEnabled: this.CONFIG.COPY_BUTTON_ENABLED
             };
-            localStorage.setItem(SMART_COPY_SETTINGS_KEY, JSON.stringify(payload));
+            this.storePreferences(SMART_COPY_SETTINGS_KEY, payload);
         },
 
         loadStartReadSettings() {
@@ -1410,7 +1788,7 @@
                     this.setHotkeys(parsed.hotkeys, true);
                 }
             } catch (error) {
-                console.warn('Unable to restore start-read settings.', error);
+                diagnostics.log('warn', 'Preference read failed');
             }
         },
 
@@ -1441,7 +1819,7 @@
                     autoScrollToggle: this.CONFIG.HOTKEYS.AUTOSCROLL_TOGGLE
                 }
             };
-            localStorage.setItem(START_READ_SETTINGS_KEY, JSON.stringify(payload));
+            this.storePreferences(START_READ_SETTINGS_KEY, payload);
         },
 
         // =============================================================================
@@ -1451,15 +1829,16 @@
         // =============================================================================
 
         initSmartCopyEnhancements() {
-            if (!this.copyObserver) {
-                this.copyObserver = new MutationObserver(() => {
-                    this.updateCopyButtons();
-                    this.applySmartCopySelectionAllowlist();
-                });
-                this.copyObserver.observe(document.body, { childList: true, subtree: true });
-            }
-            this.applySmartCopySelectionAllowlist();
-            this.updateCopyButtons();
+            if (this.copyBusUnsubscribe) return;
+            const refresh = () => {
+                this.updateCopyButtons();
+                this.applySmartCopySelectionAllowlist();
+            };
+            const bus = readerModules.observerBus;
+            this.copyBusUnsubscribe = this.isChatGPTPage
+                ? bus.subscribeExchanges({ name: 'smart-copy', onExchangeChange: refresh })
+                : bus.subscribe({ name: 'smart-copy', onFlush: refresh });
+            refresh();
         },
 
         isConversationSurfaceAvailable() {
@@ -2642,7 +3021,7 @@
                     this.CONFIG.SPEECH_RATE = this.CONFIG.VOICE_PREFERENCES.rate;
                 }
             } catch (error) {
-                console.warn('Unable to restore TTS voice preferences.', error);
+                diagnostics.log('warn', 'Preference read failed');
             }
         },
 
@@ -2678,7 +3057,7 @@
                 ...this.CONFIG.VOICE_PREFERENCES,
                 emojiVoiceMappings: this.normalizeEmojiVoiceMappings(this.CONFIG.VOICE_PREFERENCES.emojiVoiceMappings)
             };
-            localStorage.setItem('tts-voice-prefs', JSON.stringify(payload));
+            this.storePreferences('tts-voice-prefs', payload);
         },
 
         setVoice(voiceName) {
@@ -3097,19 +3476,14 @@
         // =============================================================================
 
         initParagraphObserver() {
-            if (this.paragraphObserver) return;
-            this.paragraphObserver = new MutationObserver((mutations) => {
-                for (const mutation of mutations) {
-                    if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
-                        this.paragraphsDirty = true;
-                        if (this.waitingForMoreContent) {
-                            this.scheduleWaitForMore();
-                        }
-                        break;
-                    }
+            if (this.paragraphBusUnsubscribe) return;
+            this.paragraphBusUnsubscribe = readerModules.observerBus.subscribe({
+                name: 'paragraphs',
+                onFlush: () => {
+                    this.paragraphsDirty = true;
+                    if (this.waitingForMoreContent) this.scheduleWaitForMore();
                 }
             });
-            this.paragraphObserver.observe(document.body, { childList: true, subtree: true });
         },
 
         refreshParagraphsIfNeeded(force = false) {
@@ -4153,80 +4527,22 @@
         },
 
         initAutoReadObserver() {
-            if (this.autoReadObserver) return;
-            // Exchanges already on the page only count through the ancestor path;
-            // containment (below) is for exchanges an inserted subtree CARRIES.
-            // Parity with the extension observer bus's `seen` set (08-observer-bus).
-            this.autoReadSeenExchanges = new WeakSet();
-            this.exchanges().forEach((exchangeEl) => this.autoReadSeenExchanges.add(exchangeEl));
-            this.autoReadObserver = new MutationObserver((mutations) => {
-                if (!this.CONFIG.AUTO_READ_NEW_MESSAGES) return;
-                if (this.isNavigating || this.navKeyHeld) return;
-
-                const now = Date.now();
-                const touchedMessages = new Set();
-                let shouldTrigger = false;
-                for (const mutation of mutations) {
-                    if (mutation.type !== 'childList' || mutation.addedNodes.length === 0) continue;
-                    // S5.2 (extension S3.4): map each touched node to its exchange, then
-                    // resolve the pack's assistantUnit with that exchange as scope — the
-                    // dead role attributes are gone and role comes from that resolution.
-                    const candidateNodes = [];
-                    const addedElements = [];
-                    const targetElement = mutation.target && mutation.target.nodeType === Node.ELEMENT_NODE
-                        ? mutation.target
-                        : mutation.target && mutation.target.parentElement;
-                    if (targetElement) candidateNodes.push(targetElement);
-                    for (const node of mutation.addedNodes) {
-                        const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
-                        if (!element) continue;
-                        candidateNodes.push(element);
-                        addedElements.push(element);
+            if (this.autoReadBusUnsubscribe) return;
+            this.autoReadBusUnsubscribe = readerModules.observerBus.subscribeExchanges({
+                name: 'auto-read',
+                onExchangeChange: ({ exchanges }) => {
+                    if (!this.CONFIG.AUTO_READ_NEW_MESSAGES || this.isNavigating || this.navKeyHeld) return;
+                    const now = Date.now();
+                    let eligible = false;
+                    for (const exchange of exchanges) {
+                        const message = this.resolveInExchange('assistantUnit', exchange);
+                        if (!message) continue;
+                        this.autoReadMessageActivity.set(message, now);
+                        if (this.isAutoReadEligibleMessage(message)) eligible = true;
                     }
-                    const touchedExchanges = [];
-                    for (const candidate of candidateNodes) {
-                        if (!candidate) continue;
-                        const exchangeEl = this.exchangeForElement(candidate);
-                        if (exchangeEl) touchedExchanges.push(exchangeEl);
-                    }
-                    // S5 fix (extension observer-bus parity): an inserted subtree can
-                    // CARRY whole exchanges — a wrapper holding a new exchange never
-                    // matches the ancestor walk, so auto-read never scheduled. Collect
-                    // the resolved exchange list CONTAINED in each added subtree. Only
-                    // not-yet-seen exchanges count: the mutation target (the list
-                    // container, body) contains every exchange already on the page.
-                    for (const addedElement of addedElements) {
-                        if (!addedElement || typeof addedElement.contains !== 'function') continue;
-                        this.exchanges().forEach((exchangeEl) => {
-                            if (this.autoReadSeenExchanges.has(exchangeEl)) return;
-                            if (addedElement.contains(exchangeEl)) touchedExchanges.push(exchangeEl);
-                        });
-                    }
-                    for (const exchangeEl of touchedExchanges) {
-                        this.autoReadSeenExchanges.add(exchangeEl);
-                        const messageElement = this.resolveInExchange('assistantUnit', exchangeEl);
-                        if (!messageElement) continue;
-                        touchedMessages.add(messageElement);
-                        if (this.isAutoReadEligibleMessage(messageElement)) {
-                            shouldTrigger = true;
-                            break;
-                        }
-                    }
-                    if (shouldTrigger) break;
-                }
-
-                if (touchedMessages.size > 0) {
-                    for (const messageElement of touchedMessages) {
-                        this.autoReadMessageActivity.set(messageElement, now);
-                    }
-                }
-
-                if (shouldTrigger) {
-                    this.scheduleAutoRead();
+                    if (eligible) this.scheduleAutoRead();
                 }
             });
-
-            this.autoReadObserver.observe(document.body, { childList: true, subtree: true });
         },
 
         scheduleAutoRead() {
@@ -4678,7 +4994,7 @@
                 }
             };
             utterance.onerror = (e) => {
-                console.error("Speech Synthesis Error:", e);
+                diagnostics.log('error', 'Speech failed');
                 this.ttsActive = false;
                 this.revertParagraph();
                 if (onComplete && this.continuousReadingActive) onComplete();
@@ -4834,7 +5150,7 @@
         },
 
         onUtteranceError(index, error) {
-            console.error('Speech Synthesis Error:', error);
+            diagnostics.log('error', 'Speech failed', {index});
             this.ttsActive = false;
             this.queuedParagraphs.delete(index);
             this.flushPendingReverts();
@@ -5865,11 +6181,6 @@
                 },
                 () => { uiPanel.style.left = '10%'; uiPanel.style.top = '80px'; });
             
-            // Populate voice selection after voices are loaded
-            this.loadVoices().then(() => {
-                this.syncVoiceSettingsUI();
-            });
-            
             const speedInput = document.getElementById('tts-speed');
             speedInput.addEventListener('input', e => {
                 this.CONFIG.SPEECH_RATE = parseFloat(e.target.value);
@@ -6304,6 +6615,8 @@
             document.addEventListener('mouseup', () => { isDown = false; });
         },
     };
+
+    readerModules.TTSReader = TTSReader;
 
     // @run-at document-start (hotkey race, c2181a8 parity): everything below the
     // early-keydown shim needs the DOM, so boot only when it is ready. At the old

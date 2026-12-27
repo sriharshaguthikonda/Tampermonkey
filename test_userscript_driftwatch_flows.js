@@ -37,6 +37,10 @@ const LEGACY_SAVED_HTML = `<!doctype html><html><body><main>
 </main></body></html>`;
 
 function testInlineDriftwatchMatchesEdgeModule() {
+    const bus = fs.readFileSync('edge-extension/modules/08-observer-bus.js', 'utf8')
+        .replace('})(window.__TTSNS);', '})(readerModules);');
+    assert.ok(fs.readFileSync(scriptPath, 'utf8').replace(/\r/g,'').includes(bus.replace(/\r/g,'')),
+        'the userscript must use the current Edge observer implementation');
     assert.ok(
         fs.readFileSync(scriptPath, 'utf8').includes(fs.readFileSync(driftwatchModulePath, 'utf8')),
         'userscript must contain the full current edge-extension driftwatch module verbatim'
@@ -75,6 +79,7 @@ async function loadUserscript(html, url, options = {}) {
         const message = event && event.message ? event.message : 'uncaught window error';
         if (!isExpectedJsdomDiagnostic(message)) jsdomErrors.push(message);
     });
+    options.prepare?.(dom.window);
     dom.window.speechSynthesis = { getVoices: () => [], onvoiceschanged: null };
     const context = dom.getInternalVMContext();
     vm.runInContext(source, context, { filename: scriptPath });
@@ -274,8 +279,56 @@ async function testBootInstallsWindowCaptureHotkeyHandler() {
 // auto-read — the ancestor-only exchange lookup misses it. Copy buttons are
 // disabled first: their own row insertions land INSIDE the new exchange and
 // would map through the ancestor path, masking the wrapper case.
+async function testBootIsolation() {
+    const logs = [];
+    const { window, reader } = await loadUserscript(SYNTHETIC_HTML, 'https://chatgpt.com/c/redacted-token', {
+        prepare(w) {
+            w.Storage.prototype.setItem = () => { throw new Error('redacted-token'); };
+            w.console.warn = w.console.error = w.console.debug = (...args) => logs.push(args);
+        }
+    });
+    assert.ok(reader.autoReadBusUnsubscribe, 'failed preferences must not disable auto-read');
+    const diag = window.__TTSDiag;
+    assert.equal(diag.getDiagnostics().diagnosticsDebugEnabled, false);
+    const count = logs.length;
+    diag.log('debug', 'Long task observed', {duration:3});
+    assert.equal(logs.length, count);
+    diag.enable();
+    for (let i = 0; i < 550; ++i) diag.log('debug', 'Long task observed', {
+        duration:i, message:'redacted-token', error:new Error('redacted-token')
+    });
+    const report = diag.getDiagnostics();
+    assert.equal(report.buffer.length, 100);
+    assert.equal(report.buffer.at(-1).details.duration, 549);
+    assert.doesNotMatch(JSON.stringify([logs, report]), /redacted-token/);
+    diag.disable();
+    assert.equal(diag.getDiagnostics().diagnosticsDebugEnabled, false);
+    window.close();
+}
+
 async function testWrappedExchangeInsertionSchedulesAutoRead() {
-    const { document, reader } = await loadUserscript(SYNTHETIC_HTML, 'https://chatgpt.com/c/wrapped');
+    const observers = new Set();
+    const { document, reader, window } = await loadUserscript(SYNTHETIC_HTML, 'https://chatgpt.com/c/wrapped', {
+        prepare(w) {
+            w.MutationObserver = class extends w.MutationObserver {
+                observe(target, options) {
+                    if (target === w.document.body) observers.add(this);
+                    return super.observe(target, options);
+                }
+                disconnect() {
+                    observers.delete(this);
+                    super.disconnect();
+                }
+            };
+        }
+    });
+    for (let i = 0; i < 3; ++i) {
+        window.history.pushState({}, '', '/c/synthetic-' + i);
+        reader.init();
+        reader.initAutoReadObserver();
+    }
+    assert.equal(observers.size, 1, 'one shared body observer after repeated navigation');
+    assert.equal(document.querySelectorAll('#tts-control-panel').length, 1);
     reader.CONFIG.AUTO_READ_NEW_MESSAGES = true;
     reader.CONFIG.COPY_BUTTON_ENABLED = false;
     reader.removeCopyButtons();
@@ -285,9 +338,19 @@ async function testWrappedExchangeInsertionSchedulesAutoRead() {
     const wrapper = document.createElement('div');
     wrapper.innerHTML = exchangeMarkup('sx-3');
     document.querySelector('main').appendChild(wrapper);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
+    await new Promise(resolve => setTimeout(resolve, 400));
     assert.strictEqual(scheduled, 1, 'a wrapped exchange insertion must schedule auto-read exactly once');
+
+    const own = document.createElement('button');
+    own.dataset.ttsUi = 'true';
+    wrapper.querySelector('p').appendChild(own);
+    await new Promise(resolve => setTimeout(resolve, 400));
+    assert.strictEqual(scheduled, 1, 'the reader cannot wake itself');
+    reader.autoReadBusUnsubscribe();
+    reader.paragraphBusUnsubscribe();
+    reader.copyBusUnsubscribe();
+    assert.equal(observers.size, 0);
+    window.close();
 }
 
 // S5 fix check (STOP/Escape): with no reader session active, Escape must pass
@@ -362,6 +425,7 @@ async function testSavedPageUserParagraphReadableWithDetectionOff() {
     await testCopyButtonPlacementAndContent();
     await testBootInstallsWindowCaptureHotkeyHandler();
     await testWrappedExchangeInsertionSchedulesAutoRead();
+    await testBootIsolation();
     await testEscapeHotkeyPassThrough();
     await testSavedPageLegacyLatestAssistantLookup();
     await testSavedPageUserParagraphReadableWithDetectionOff();
