@@ -490,6 +490,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     pauseBtn.addEventListener('click', () => {
         sendMessage('pauseResume');
+        if (pauseBtn.textContent === 'Retry sentence') return;
         if (pauseBtn.innerHTML.includes('Pause')) {
             updateUI('paused');
         } else {
@@ -652,6 +653,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const requestState = () => {
             chrome.tabs.sendMessage(activeTabId, { action: 'getState' }, (response) => {
                 if (chrome.runtime.lastError) {
+                    document.getElementById('tabReadingStatus').textContent = '';
                     showStatus('Open ChatGPT/local page to use this extension.');
                     startBtn.disabled = true;
                     requestLockState();
@@ -659,6 +661,20 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 if (response && response.state) {
                     updateUI(response.state);
+                    const notice = document.getElementById('tabReadingStatus');
+                    let hint = '';
+                    if (response.retrySentence) {
+                        hint = 'Server speech stopped on this tab. Retry the same sentence.';
+                        pauseBtn.disabled = false;
+                        pauseBtn.textContent = 'Retry sentence';
+                    } else if (response.state === 'paused') {
+                        hint = 'This tab is paused. Resume when ready.';
+                    } else if (response.waitingForSentence) {
+                        hint = 'Waiting for a stable sentence on this tab.';
+                    } else if (response.settings?.autoRead === false && response.state === 'stopped') {
+                        hint = 'Auto-read is off on this tab. Start manually or enable Auto-read for idle replies.';
+                    }
+                    if (notice.textContent !== hint) notice.textContent = hint;
                     updateProgress(response.progress);
                     if (response.profile) {
                         activeProfile = response.profile;

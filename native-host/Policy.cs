@@ -143,6 +143,7 @@ static partial class Hub
             if (i.manual) s.items.RemoveAll(x => x != i && x.manual &&
                 x.profile==i.profile && x.doc==i.doc && x.tab==i.tab);
             i.again = false;
+            i.failed = false;
             i.status = "playing";
         }
         Send(i,"grant",null);

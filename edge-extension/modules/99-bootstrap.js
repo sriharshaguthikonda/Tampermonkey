@@ -436,6 +436,10 @@
                     TTSReader.refreshParagraphsIfNeeded(false);
                     sendResponse({
                         state: getPlaybackState(),
+                        waitingForSentence: Boolean(TTSReader.replyStream?.waiting ||
+                            (TTSReader.channel?.pending && !TTSReader.channel.pending.earlyId &&
+                             !TTSReader.channel.busy && TTSReader.CONFIG.AUTO_READ_NEW_MESSAGES)),
+                        retrySentence: Boolean(TTSReader.serverRetry),
                         profile: TTSReader.settingsProfile || getCurrentProfile(),
                         progress: {
                             current: TTSReader.currentParagraphIndex >= 0 ? TTSReader.currentParagraphIndex + 1 : 0,

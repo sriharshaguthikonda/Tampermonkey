@@ -83,10 +83,12 @@ async function exercise(a,b) {
     assert.equal(alert.kind,'alert');
     b.send({op:'stopped',token:alert.token,natural:true});
     await a.none('grant');
+    await b.next('state', m => m.state.items.some(i => i.id==='manualA11' && i.failed && i.status==='interrupted'));
     b.send({op:'play',id:'manualA11'});
     returned=await a.next('grant');
     assert.equal(returned.item.id,'manualA11');
     assert.equal(returned.item.offset,27);
+    assert.equal(returned.item.failed,false);
     assert.equal(returned.item.paragraph,2);
     b.send({op:'focus',id:'readyB21'});
     assert.equal((await b.next('focus')).item.id,'readyB21');

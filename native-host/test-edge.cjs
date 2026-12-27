@@ -89,6 +89,11 @@ async function fixture(owner, label) {
                 };
             }
             if (action==='play') r.startReadingFromTop();
+            if (action==='status') {
+                r.CONFIG.AUTO_READ_NEW_MESSAGES=arg!=='off';
+                r.replyStream=arg==='waiting' ? {waiting:true} : null;
+                r.serverRetry=arg==='failed' ? {failed:true} : null;
+            }
             if (action==='voice') {
                 const synth=window.speechSynthesis;
                 const local=synth.getVoices().find(v=>v.localService && v.lang.startsWith('en'));
@@ -534,6 +539,7 @@ async function failedServerReply(a,b) {
     await delay(800);
     assert.deepEqual((await read()).log,['First sentence.','Second sentence.']);
     const entry=b.ui.locator('#ttsp li').filter({hasText:'Stream fixture'});
+    await entry.getByText(/Server speech failed/).waitFor();
     const retry=()=>entry.getByText('Resume',{exact:true}).click();
     await retry();
     await until(s=>s.log.length===3 && !s.active);
@@ -769,6 +775,26 @@ async function suspendedLookahead(a) {
     } finally { await page.close(); }
 }
 
+async function popupRecovery(a) {
+    const {page,run} = await fixture(a,'PopupStatus');
+    const popup = await a.context.newPage();
+    popup.on('pageerror',e=>errors.push(e.message));
+    await page.bringToFront();
+    await run('status','off');
+    await popup.goto(new URL('popup.html',a.worker.url()).href);
+    const hint = popup.locator('#tabReadingStatus');
+    await hint.getByText(/Auto-read is off/).waitFor();
+    await run('status','waiting');
+    await hint.getByText(/stable sentence/).waitFor();
+    await run('status','failed');
+    await hint.getByText(/Server speech stopped/).waitFor();
+    assert.ok(await popup.locator('#pauseBtn').isEnabled());
+    assert.equal(await popup.locator('#pauseBtn').textContent(),'Retry sentence');
+    await popup.close();
+    await page.close();
+    console.log('PASS active tab popup reports Auto-read off, waiting for text and explicit failed sentence retry');
+}
+
 async function optionsNavigation(a) {
     const {ui,context,worker} = a;
     const viewport = ui.viewportSize();
@@ -983,6 +1009,7 @@ async function main() {
     console.log('PASS Edge host registration, merge, scoped uninstall, two profiles and defaults');
     if (process.env.TTS_WORKER_TEST==='only') return serviceWorkerRestart(a,b);
     if (!process.env.TTS_OVERLAY_ONLY && !process.env.TTS_STREAM_ONLY) {
+        await popupRecovery(a);
         await optionsNavigation(a);
         assert.deepEqual(errors,[]);
         if (process.env.TTS_OPTIONS_ONLY) return;

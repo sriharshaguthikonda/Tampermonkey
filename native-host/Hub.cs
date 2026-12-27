@@ -11,7 +11,7 @@ using System.Web.Script.Serialization;
 public class Item {
     public string id, profile, doc, status;
     public int tab, paragraph, offset;
-    public bool auto, notify, again, loop, manual;
+    public bool auto, notify, again, loop, manual, failed;
     [ScriptIgnore] public string title;
 }
 
@@ -90,7 +90,7 @@ static partial class Hub {
 
     static object View(Item i) {
         if (i == null) return null;
-        return new {i.id, i.profile, i.tab, i.status, online=Online(i), label=i.title ?? ("Tab " + i.tab)};
+        return new {i.id, i.profile, i.tab, i.status, i.failed, online=Online(i), label=i.title ?? ("Tab " + i.tab)};
     }
 
     static void Publish() {
@@ -223,6 +223,7 @@ static partial class Hub {
                         s.active.offset=Math.Max(0,m.offset);
                         s.active.paragraph=Math.Max(0,m.paragraph);
                         s.active.loop=m.loop;
+                        if (s.kind=="read") s.active.failed=m.failed && !m.natural;
                     }
                     s.blocked=false;
                     // A failed read keeps its bookmark even if an alert or follow-up

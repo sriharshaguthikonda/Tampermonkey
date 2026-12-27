@@ -187,6 +187,29 @@
   det.append(diagnostics);
 
   var activeLine = $('div'); sec.append(activeLine);
+  var hint = $('div');
+  hint.id = 'ttsp-hint';
+  hint.setAttribute('role','status');
+  sec.append(hint);
+
+  function playbackHint(msg) {
+    var state = msg.state;
+    if (msg.independent) return 'Independent mode is on. Turn it off under Playback & notifications to rejoin the shared reader.';
+    if (msg.health === 'Connecting') return 'Connecting to the Windows helper…';
+    if (msg.health !== 'online') return 'Shared reader unavailable. Check the Windows helper setup, then choose Retry.';
+    if (!state) return 'Waiting for the shared reader to report its state.';
+    if (state.blocked) return state.active?.online ? 'Waiting for the previous reader to stop.' :
+      'The previous reader is offline. Confirm it is silent only after checking that playback stopped.';
+    if (state.paused) return 'Shared reading is paused. Choose Resume to continue.';
+    if (state.active && state.active.profile !== msg.profile) {
+      return 'Another profile has the reader. Wait for it or choose Play on a reply to switch.';
+    }
+    if (state.active) return 'Choose Focus in the list to open the source tab.';
+    if (state.items?.some(item => item.online && item.failed)) return 'Server speech stopped. Choose Resume on the failed reply to retry the same sentence.';
+    if (state.items?.some(item => item.online)) return 'Choose Play or Resume on a reply. Focus opens its source tab.';
+    if (state.items?.length) return 'Reading sources are offline. Reopen the chat in its original profile.';
+    return 'No shared replies are queued.';
+  }
   var listTitle = $('h3', 'Reading list'); sec.append(listTitle);
   var list = $('ul'); sec.append(list);
 
@@ -238,6 +261,7 @@
     bStop.disabled = !online; bSkip.disabled = blocked || !s.active;
     bRetry.hidden = online || ind.checked;
     setup.hidden = online || ind.checked;
+    recover.disabled = !online;
     recover.hidden = !s.blocked || !!s.active?.online;
     ind.disabled = modeSaving || !!s.blocked || s.active?.profile === msg.profile;
     if (ind.disabled && !modeSaving) warn.textContent = 'Stop the current reader before changing profiles.';
@@ -245,13 +269,17 @@
       return it.label + ' · ' + (it.profile === msg.profile ? 'here' : it.profile.slice(0,8)) +
         ' · tab ' + it.tab + (it.online ? '' : ' · offline');
     };
-    activeLine.textContent = s.active ? (s.kind === 'alert' ? 'Announcing ' : 'Reading ') + describe(s.active) : '';
-    if (s.paused) activeLine.textContent += ' Paused';
-    if (s.blocked) activeLine.textContent += ' Waiting for the previous reader to stop.';
+    const message = playbackHint(msg);
+    if (hint.textContent !== message) hint.textContent = message;
+    activeLine.textContent = online && s.active ?
+      (s.blocked ? 'Last reader · ' : s.paused ? 'Paused · ' : s.kind === 'alert' ? 'Announcing · ' : 'Reading · ') +
+      describe(s.active) : '';
     list.replaceChildren();
     (s.items || []).forEach(function (it) {
       var li = $('li', null, 'ttsp-row');
-      li.append($('span', describe(it) + ' · ' + it.status));
+      const reason = !it.online ? 'Reopen this source' :
+        it.failed ? 'Server speech failed. Resume retries this sentence.' : it.status;
+      li.append($('span', describe(it) + ' · ' + reason));
       var p = mk(it.status === 'interrupted' ? 'Resume' : 'Play', function () { send({ op: 'play', id: it.id }); }); p.disabled = blocked || !it.online || it.status === 'playing';
       var f = mk('Focus', function () { send({ op: 'focus', id: it.id }); }); f.disabled = !it.online;
       var d = mk('Dismiss', function () { send({ op: 'dismiss', id: it.id }); }); d.disabled = !online || it.id === s.active?.id;
@@ -271,6 +299,9 @@
       if (modeSaving) { modeSaving = false; modeFailed = true; }
       reportSave();
       conn.textContent = 'Disconnected - retrying...';
+      activeLine.textContent = '';
+      hint.textContent = 'Reader status unavailable. Waiting to reconnect.';
+      [bPause,bResume,bStop,bSkip,recover,ind,...list.querySelectorAll('button')].forEach(control => control.disabled = true);
       setTimeout(connect, 2000);
     });
     send({ op: 'get' });
