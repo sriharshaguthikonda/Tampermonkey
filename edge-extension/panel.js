@@ -20,8 +20,12 @@
 
   var sec = $('section', null); sec.id = 'ttsp';
   var main = document.querySelector('main') || document.body;
-  main.insertBefore(sec, main.querySelector('.page-header, .header')?.nextSibling || main.firstChild);
-  sec.append($('h2', 'Shared reading'));
+  var shared = document.getElementById('sharedPanel');
+  if (shared) shared.append(sec);
+  else {
+    main.insertBefore(sec, main.querySelector('.page-header, .header')?.nextSibling || main.firstChild);
+    sec.append($('h2', 'Shared reading'));
+  }
 
   var conn = $('div', 'Connecting...', 'ttsp-row'); conn.setAttribute('role', 'status'); sec.append(conn);
   var setup = $('details');
@@ -96,7 +100,10 @@
   }
   var mkRow = function (lab, ctrl) {
     var l = $('label', null, 'ttsp-row');
-    var s = $('span', lab); s.setAttribute('for', ctrl.id); l.append(s, ctrl); return l;
+    var s = $('span', lab);
+    if (ctrl.type === 'checkbox') l.append(ctrl, s);
+    else l.append(s, ctrl);
+    return l;
   };
   det.append(mkRow('Mode', selMode), mkRow('Alert', selAlert), mkRow('Words (10-100)', numWords), mkRow('Return after an interruption', chkResume),
     $('p', 'Queue and switch modes read new replies automatically. A waiting reply takes priority over another loop. In keep-reading mode, Auto-read controls idle starts.'),
@@ -104,6 +111,11 @@
   det.append(mkRow('Mute notifications', mute), mkRow('Use quiet hours', quiet),
     mkRow('From', from), mkRow('Until', until),
     $('p','Quiet hours use local time. Muting only affects alerts. Replies still appear and your playback policy still applies.'));
+  det.dataset.aliases = 'shared queue notifications';
+  selAlert.closest('label').dataset.aliases = 'sound chime notification bell preview';
+  selMode.closest('label').dataset.aliases = 'policy queue interrupt';
+  indRow.dataset.aliases = 'independent browser opt out';
+  numWords.closest('label').dataset.aliases = 'preview length';
   function saveSettings(report) {
     clearTimeout(saveTimer);
     saveTimer = null;

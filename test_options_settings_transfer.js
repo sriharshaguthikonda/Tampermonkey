@@ -254,6 +254,69 @@ async function testFailedDraftSurvivesProfileSwitch() {
     window.close();
 }
 
+function testOptionsInventory() {
+    const {runInNewContext} = require('node:vm');
+    const doc = new JSDOM(html).window.document;
+    const inventory = fs.readFileSync(path.join(repoRoot, 'docs/plans/tts-options-inventory.md'), 'utf8');
+    const tables = inventory.split('## Browser and helper')[0].split('\n')
+        .filter(line => /^\| [a-z]/.test(line)).map(line => line.split('|').slice(1,-1).map(s => s.trim()));
+    assert.equal(new Set(tables.map(row => row[0])).size, 84);
+    const worker = fs.readFileSync(path.join(repoRoot, 'edge-extension/background.js'),'utf8');
+    const sites = ['chatgpt','local','file'];
+    function defaults(source, end) {
+        const start = source.indexOf('const BASE_DEFAULT_SETTINGS');
+        const declarations = source.slice(start, source.indexOf(end, start));
+        return runInNewContext(declarations + '\nPROFILE_DEFAULT_SETTINGS', {
+            PROFILE_CHATGPT: sites[0], PROFILE_LOCAL: sites[1], PROFILE_FILE: sites[2]
+        });
+    }
+    const install = defaults(worker, 'function getProfileFromUrl');
+    const reset = defaults(optionsSource,'const elements =');
+    const actions = runInNewContext(optionsSource.slice(optionsSource.indexOf('const hotkeyFields'),
+        optionsSource.indexOf('let availableVoices')) + '\nhotkeyFields');
+    function describe(source, key) {
+        const [chat, local, file] = sites.map(site => JSON.stringify(key.split('.')
+            .reduce((v,k) => v?.[k], source[site])) ?? '—');
+        assert.equal(local,file);
+        return chat === local ? chat : chat + ' / ' + local;
+    }
+    for (const [id, key, initial, fallback] of tables) {
+        assert.equal(doc.querySelectorAll('#'+id).length,1,id);
+        if (!initial) continue;
+        assert.equal(describe(install,key),initial,id);
+        assert.equal(describe(reset,key),fallback,id);
+        if (key.startsWith('hotkeys.')) assert.equal(actions[key.slice(8)],id);
+    }
+    for (const box of doc.querySelectorAll('input[type=checkbox]')) {
+        assert.ok(box.parentElement === box.labels[0] && box.nextElementSibling?.textContent, box.id);
+    }
+}
+
+function testSearchRestoresDisclosure() {
+    const {window} = makeRuntime();
+    const el = id => window.document.getElementById(id);
+    const search = term => {
+        el('settingsSearch').value = term;
+        el('settingsSearch').dispatchEvent(new window.Event('input'));
+    };
+    const previous = el('autoReadStableMs').closest('details');
+    previous.open = true;
+    const shortcuts = el('hotkeyLoopToggle').closest('details');
+    search('loop');
+    assert.equal(shortcuts.open,true);
+    assert.equal(el('loopOnEnd').closest('.field').hidden,false);
+    search('keyboard speed');
+    assert.equal(el('hotkeySpeedUp').closest('.field').hidden,false);
+    search('no such option');
+    assert.equal(el('noResults').hidden,false);
+    el('noResults').querySelector('button').click();
+    assert.equal(shortcuts.open,false);
+    assert.equal(previous.open,true);
+    assert.equal(window.document.activeElement,el('settingsSearch'));
+    assert.equal(window.document.querySelectorAll('.card[hidden]').length,0);
+    window.close();
+}
+
 async function testFailuresAndStaleCallbacks() {
     const r = makeRuntime({settingsByProfile:{chatgpt:{speechRate:1}}});
     const {window, syncStore} = r;
@@ -311,6 +374,8 @@ async function testFailuresAndStaleCallbacks() {
 }
 
 (async () => {
+    testOptionsInventory();
+    testSearchRestoresDisclosure();
     await testFailuresAndStaleCallbacks();
     testNewerEditBeforeOlderWriteCompletionNeverFlashesSaved();
     await testFailedDraftSurvivesProfileSwitch();

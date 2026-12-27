@@ -150,6 +150,8 @@ async function fixture(owner, label) {
 async function copyContrast(page) {
     for (const colorScheme of ['light','dark','light']) {
         await page.emulateMedia({colorScheme});
+        // The System theme follows the browser's asynchronous media query event.
+        await page.waitForFunction(value => document.querySelector('#tts-control-panel').dataset.scheme === value, colorScheme);
         for (const id of ['tts-copy-transcript-btn','tts-copy-selection-btn']) {
             const button = page.locator('#'+id);
             await button.focus();
@@ -767,6 +769,152 @@ async function suspendedLookahead(a) {
     } finally { await page.close(); }
 }
 
+async function optionsNavigation(a) {
+    const {ui,context,worker} = a;
+    const viewport = ui.viewportSize();
+    const snap = async name => {
+        if (process.env.TTS_SCREENSHOTS) {
+            await ui.screenshot({path:path.join(process.env.TTS_SCREENSHOTS,name+'.png')});
+        }
+    };
+    const loaded = () => ui.waitForFunction(()=>document.getElementById('saveBtn').textContent==='Saved');
+    const search = ui.locator('#settingsSearch');
+    const {page} = await fixture(a,'Appearance');
+    const popup = await context.newPage();
+    popup.on('pageerror',e=>errors.push(e.message));
+    await popup.goto(new URL('popup.html',worker.url()).href);
+    await popup.locator('#searchOptionsBtn').waitFor();
+    await ui.bringToFront();
+    const theme = async (view, selector, value) => view.waitForFunction(([selector,value]) => {
+        const node = document.querySelector(selector);
+        return node && getComputedStyle(node).colorScheme === value;
+    }, [selector,value]);
+    const setScheme = async value => {
+        for (const view of [ui,popup,page]) await view.emulateMedia({colorScheme:value,reducedMotion:'reduce'});
+    };
+    const checkScheme = async value => {
+        await theme(ui,'html',value);
+        await theme(popup,'html',value);
+        await theme(page,'#tts-control-panel',value);
+        const isLight = await page.locator('#tts-copy-transcript-btn').evaluate(el =>
+            Number(getComputedStyle(el).backgroundColor.match(/\d+/)[0])>128);
+        assert.equal(isLight,value==='light');
+    };
+    await loaded();
+    await ui.setViewportSize({width:1440,height:940});
+    await setScheme('light');
+    await checkScheme('light');
+    await snap('settings-light');
+    const links = ui.locator('#toc a');
+    assert.equal(await links.count(),9);
+    const anchors = await links.evaluateAll(items => items.map(item => item.hash));
+    const heading = async hash => ui.waitForFunction(hash => {
+        const header = document.querySelector('.page-header').getBoundingClientRect();
+        const box = document.querySelector(hash+' h2').getBoundingClientRect();
+        return box.top >= header.bottom && box.bottom < innerHeight &&
+            document.querySelector('#toc a[aria-current="location"]')?.hash === hash;
+    }, hash);
+    for (const hash of anchors) {
+        await ui.locator('#toc a[href="'+hash+'"]').click();
+        await heading(hash);
+        assert.equal(await ui.locator('section.card:visible').count(),9);
+    }
+    for (const hash of anchors.slice().reverse()) {
+        await ui.evaluate(hash => document.querySelector(hash).scrollIntoView(),hash);
+        await heading(hash);
+    }
+    await setScheme('dark');
+    await checkScheme('dark');
+    await ui.click('[data-theme="light"]');
+    await checkScheme('light');
+    await ui.click('[data-theme="dark"]');
+    await setScheme('light');
+    await checkScheme('dark');
+    await ui.reload();
+    await loaded();
+    await checkScheme('dark');
+    await snap('settings-dark');
+    for (const [term,id] of [['loop','loopWaitMs'],['keyboard','hotkeySpeedUp'],['scroll','scrollThrottleMs'],
+                               ['speed','speechRate'],['chime','ttsp-alert']]) {
+        await search.fill(term);
+        await ui.locator('#'+id).waitFor({state:'visible'});
+    }
+    await search.fill('not-a-setting-zz');
+    await ui.locator('#noResults button').click();
+    assert(await search.evaluate(el => el === document.activeElement));
+    assert.equal(await ui.locator('#ttsp-alert').isVisible(),false);
+    await search.fill('speed');
+    await search.press('Escape');
+    assert.equal(await search.inputValue(),'');
+    assert.equal(await ui.locator('section.card:visible').count(),9);
+    await ui.click('[data-theme="system"]');
+    await checkScheme('light');
+    const toggle = ui.locator('#readReferences');
+    const original = await toggle.isChecked();
+    await ui.locator('label[for=readReferences] span').click();
+    await loaded();
+    assert.equal(await toggle.isChecked(), !original);
+    await ui.reload();
+    await loaded();
+    assert.equal(await toggle.isChecked(), !original);
+    await ui.locator('label[for=readReferences] span').click();
+    await loaded();
+    await ui.selectOption('#settingsProfile','local');
+    await loaded();
+    await ui.selectOption('#overlayMode','closed');
+    await page.locator('#tts-overlay-controls').waitFor({state:'hidden'});
+    await ui.selectOption('#overlayMode','open');
+    await page.waitForFunction(()=>!document.getElementById('tts-overlay-controls').hidden);
+    await ui.selectOption('#overlayMode','auto');
+    await ui.selectOption('#settingsProfile','chatgpt');
+    await loaded();
+    await ui.evaluate(()=>window.scrollTo(0,0));
+    await ui.setViewportSize({width:320,height:740});
+    const fits = () => ui.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+    assert.ok(await fits(),'320px overflow');
+    await snap('settings-narrow');
+    await ui.selectOption('#jumpSection','#audio');
+    await heading('#audio');
+    await search.fill('chime');
+    assert.ok(await fits());
+    await search.press('Escape');
+    await ui.setViewportSize({width:1280,height:900});
+    // Request actual browser zoom. Extension pages may disallow it, so
+    // verify the measured CSS width before reporting a zoom pass.
+    const zoom = factor => ui.evaluate(async factor => {
+        const tab = await chrome.tabs.getCurrent();
+        try {
+            await chrome.tabs.setZoom(tab.id,factor);
+            return await chrome.tabs.getZoom(tab.id);
+        } catch { return null; }
+    },factor);
+    const factor = await zoom(2);
+    if (factor === 2) {
+        await ui.waitForFunction(()=>innerWidth<=650);
+        console.log('PASS Edge tab zoom 200%');
+    } else {
+        await ui.setViewportSize({width:640,height:450});
+        console.log('CHECK 200% equivalent CSS viewport, extension tab zoom unavailable');
+    }
+    assert.ok(await fits(),'200% overflow');
+    await snap('settings-zoom');
+    await zoom(1);
+    await ui.setViewportSize(viewport);
+    const opened = context.waitForEvent('page');
+    await popup.bringToFront();
+    await popup.click('#searchOptionsBtn');
+    const destination = await opened;
+    await destination.waitForURL('**/options.html#search');
+    await destination.waitForFunction(()=>document.activeElement?.id==='settingsSearch');
+    await destination.getByText('Connected across profiles',{exact:true}).waitFor();
+    await destination.close();
+    await popup.close();
+    await page.close();
+    await ui.reload();
+    await loaded();
+    console.log('PASS Options navigation, search, labels, profiles, themes, popup shortcut and live overlay');
+}
+
 async function profileWrites() {
     const profileDir = path.join(root,'settings-check');
     const a = await open('prod','options.html',undefined,profileDir);
@@ -834,6 +982,11 @@ async function main() {
     }
     console.log('PASS Edge host registration, merge, scoped uninstall, two profiles and defaults');
     if (process.env.TTS_WORKER_TEST==='only') return serviceWorkerRestart(a,b);
+    if (!process.env.TTS_OVERLAY_ONLY && !process.env.TTS_STREAM_ONLY) {
+        await optionsNavigation(a);
+        assert.deepEqual(errors,[]);
+        if (process.env.TTS_OPTIONS_ONLY) return;
+    }
     if (process.env.TTS_OVERLAY_ONLY) {
         await readingSpace(a);
         await overlayModes(a);

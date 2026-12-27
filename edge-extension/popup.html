@@ -28,6 +28,25 @@
             text-align: center;
         }
 
+        :root[data-scheme="dark"] {
+            --popup-bg: #111418;
+            --popup-text: #e5e7eb;
+            --popup-muted: #bac5d7;
+            --popup-border: #465366;
+            --popup-panel: #161b22;
+            --popup-primary: #2067c5;
+            --popup-primary-hover: #1557b0;
+            --popup-secondary-bg: #222e3e;
+            --popup-secondary-text: #eff6ff;
+            --popup-secondary-hover: #33445b;
+            --popup-slider-track: #485971;
+            --popup-status-bg: #1b2c44;
+            --popup-status-text: #9ec5ff;
+            --popup-hotkey-bg: #1e2838;
+            --popup-hotkey-border: #56647b;
+        }
+        :focus-visible { outline: 2px solid var(--popup-status-text); outline-offset: 2px; }
+
         .tone-muted {
             color: var(--popup-muted);
         }
@@ -246,6 +265,7 @@
     </div>
 
     <div class="footer" style="display:flex; flex-direction:column; gap:6px;">
+        <button id="searchOptionsBtn" class="btn secondary" type="button">Search all settings</button>
         <button id="optionsBtn" class="btn secondary" style="width:100%; justify-content:center;">
             <span class="material-icons">settings</span>
             Settings

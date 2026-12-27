@@ -250,7 +250,37 @@
             .map(edit => [edit.key, edit.value]));
     }
 
+    // The browser preference belongs to extension surfaces only. Never
+    // change the host document's theme when applying it to an overlay.
+    function watchTheme(element, notify) {
+        const media = window.matchMedia?.('(prefers-color-scheme: dark)');
+        let selection = 'system', changed = false;
+        function render() {
+            const scheme = selection === 'system' ? (media?.matches ? 'dark' : 'light') : selection;
+            element.dataset.scheme = scheme;
+            element.style.colorScheme = scheme;
+            notify?.(selection);
+        }
+        function apply(value) {
+            selection = ['light','dark'].includes(value) ? value : 'system';
+            render();
+        }
+        media?.addEventListener('change', () => { if (selection === 'system') render(); });
+        chrome.storage.onChanged?.addListener((changes, area) => {
+            if (area === 'local' && changes.ttsTheme) {
+                changed = true;
+                apply(changes.ttsTheme.newValue);
+            }
+        });
+        render();
+        checked(cb => chrome.storage.local.get({ttsTheme:'system'}, cb), (ok, data) => {
+            if (!changed && ok) apply(data?.ttsTheme);
+        });
+        return apply;
+    }
+
     globalThis.__TTSProfile = {
+        watchTheme,
         checked, saveProfiles, writeProfiles, pendingSettings,
         SETTINGS_STORAGE_KEY,
         PROFILE_CHATGPT,

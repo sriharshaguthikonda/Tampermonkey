@@ -134,7 +134,7 @@ chrome.runtime.onMessage.addListener((request, sender, reply) => {
 chrome.runtime.onConnect.addListener(port => {
     const from = port.sender;
     if (from?.id !== chrome.runtime.id) return;
-    const panel = port.name === 'tts-panel' && ['options.html','popup.html'].some(p=>from.url === chrome.runtime.getURL(p));
+    const panel = port.name === 'tts-panel' && ['options.html','popup.html'].some(p=>from.url?.split('#')[0] === chrome.runtime.getURL(p));
     const tab = from.tab?.id;
     if (!panel && (port.name !== 'tts-reader' || !Number.isInteger(tab) || from.frameId !== 0 ||
         !/^(https:\/\/(chatgpt\.com|chat\.openai\.com)\/|https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/|file:\/\/\/)/.test(from.url))) return;

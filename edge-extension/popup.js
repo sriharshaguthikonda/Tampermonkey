@@ -622,12 +622,16 @@ document.addEventListener('DOMContentLoaded', () => {
         exportDiagnosticsJson();
     });
 
-    optionsBtn.addEventListener('click', () => {
+    window.__TTSProfile.watchTheme(document.documentElement);
+    function openSettings(search) {
         window.__TTSProfile.checked(cb => chrome.storage.local.set({ [OPTIONS_PROFILE_HINT_KEY]: activeProfile }, cb), ok => {
             if (!ok) return showStatus('Could not select the site profile. Try again.');
-            chrome.runtime.openOptionsPage();
+            if (search) chrome.tabs.create({url:chrome.runtime.getURL('options.html#search')});
+            else chrome.runtime.openOptionsPage();
         });
-    });
+    }
+    optionsBtn.addEventListener('click', () => openSettings(false));
+    document.getElementById('searchOptionsBtn').addEventListener('click', () => openSettings(true));
 
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         const activeTab = tabs[0];

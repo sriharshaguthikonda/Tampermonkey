@@ -619,11 +619,67 @@ document.addEventListener('DOMContentLoaded', () => {
         elements.saveBtn.dataset.failed = String(/fail/i.test(message));
     }
 
+    const localEdits = new Map();
+    const mode = document.getElementById('overlayMode');
+    const modes = ['auto','open','closed'];
+    const modeKey = () => 'ttsOverlayMode:' + currentProfile;
+    let modeRead = 0;
+    const themeButtons = document.querySelectorAll('.themes button');
+    function selectTheme(value) {
+        for (const button of themeButtons) {
+            button.setAttribute('aria-pressed', String(button.dataset.theme === value));
+        }
+    }
+    const applyTheme = window.__TTSProfile.watchTheme(document.documentElement, value => {
+        selectTheme(localEdits.get('ttsTheme')?.value || value);
+    });
+
+    function loadMode() {
+        const token = ++modeRead;
+        const key = modeKey();
+        mode.disabled = true;
+        checked(cb => chrome.storage.local.get({[key]:'auto'}, cb), (ok, data) => {
+            if (token !== modeRead || key !== modeKey()) return;
+            const value = localEdits.get(key)?.value || (ok && data?.[key]);
+            mode.value = modes.includes(value) ? value : 'auto';
+            mode.disabled = false;
+        });
+    }
+    function saveLocal(key, value) {
+        const edit = {value};
+        localEdits.set(key, edit);
+        reportProfile();
+        checked(cb => chrome.storage.local.set({[key]:value}, cb), ok => {
+            if (localEdits.get(key) !== edit) return;
+            if (ok) localEdits.delete(key);
+            else edit.failed = true;
+            reportProfile();
+        });
+    }
+    for (const button of themeButtons) {
+        button.addEventListener('click', () => {
+            const value = button.dataset.theme;
+            saveLocal('ttsTheme', value);
+            applyTheme(value);
+        });
+    }
+    mode.addEventListener('change', () => saveLocal(modeKey(), mode.value));
+    chrome.storage.onChanged?.addListener((changes, area) => {
+        if (area !== 'local') return;
+        const key = modeKey();
+        if (changes[key] && !localEdits.has(key)) {
+            ++modeRead;
+            mode.disabled = false;
+            const value = changes[key].newValue;
+            mode.value = modes.includes(value) ? value : 'auto';
+        }
+    });
+
     let sharedStatus = '';
     let failedImport = null;
     let importing = false;
     function reportProfile() {
-        const edits = [...drafts.values()].flatMap(fields => [...fields.values()]);
+        const edits = [...localEdits.values(), ...[...drafts.values()].flatMap(fields => [...fields.values()])];
         if (loadFailed) flashSaved('Load failed · Retry');
         else if (failedImport) flashSaved('Import failed · Retry');
         else if (edits.some(edit => edit.failed)) flashSaved('Save failed · Retry');
@@ -657,6 +713,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const token = ++loadSeq;
         loadFailed = false;
         lockProfile(true);
+        loadMode();
         flashSaved('Loading…');
         checked(cb => chrome.storage.sync.get(null, cb), (ok, items) => {
             if (token !== loadSeq || profile !== currentProfile) return;
@@ -976,6 +1033,7 @@ document.addEventListener('DOMContentLoaded', () => {
         else {
             saveSettings();
             for (const profile of drafts.keys()) sendDraft(profile, true);
+            for (const [key, edit] of localEdits) if (edit.failed) saveLocal(key, edit.value);
             document.dispatchEvent(new Event('tts-retry-shared'));
         }
     });
@@ -1022,6 +1080,128 @@ document.addEventListener('DOMContentLoaded', () => {
     window.addEventListener('beforeunload', () => {
         flushPendingSave();
     });
+
+    function setupNavigation() {
+        const search = document.getElementById('settingsSearch');
+        const clear = document.getElementById('clearSearch');
+        const empty = document.getElementById('noResults');
+        const count = document.getElementById('searchCount');
+        const header = document.querySelector('.page-header');
+        const jump = document.getElementById('jumpSection');
+        const links = [...document.querySelectorAll('#toc a')];
+        const sections = links.map(link => {
+            const card = document.getElementById(link.hash.slice(1));
+            const rows = [...card.querySelectorAll('.field, label.ttsp-row, #ttsp details')]
+                .filter(row => row.tagName !== 'DETAILS' || !row.querySelector('label'));
+            const option = new Option(link.textContent, link.hash);
+            jump.add(option);
+            return {card, link, rows, option};
+        });
+        const reduce = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        let offset = 0;
+        let active;
+        function track() {
+            const shown = sections.filter(item => !item.card.hidden);
+            const last = window.scrollY > 1 && window.scrollY + innerHeight >= document.documentElement.scrollHeight - 2;
+            const next = last ? shown.at(-1) :
+                shown.filter(item => item.card.getBoundingClientRect().top <= offset + 12).at(-1) || shown[0];
+            if (active === next) return;
+            active?.link.removeAttribute('aria-current');
+            active = next;
+            if (!next) return;
+            next.link.setAttribute('aria-current', 'location');
+            jump.value = next.link.hash;
+            const nav = next.link.parentElement;
+            if (nav.scrollHeight > nav.clientHeight + 1) {
+                const top = next.link.offsetTop;
+                if (top < nav.scrollTop || top + next.link.offsetHeight > nav.scrollTop + nav.clientHeight) {
+                    nav.scrollTop = top - nav.clientHeight / 2;
+                }
+            }
+        }
+        function measure() {
+            offset = getComputedStyle(header).position === 'sticky' ? header.offsetHeight + 16 : 8;
+            document.documentElement.style.setProperty('--header-offset', offset + 'px');
+            track();
+        }
+        window.addEventListener('scroll', track, {passive:true});
+        window.addEventListener('resize', measure);
+        if (window.ResizeObserver) {
+            const observer = new ResizeObserver(measure);
+            observer.observe(header);
+            observer.observe(document.querySelector('main'));
+        }
+        for (const {link, card} of sections) {
+            link.addEventListener('click', event => {
+                if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                card.querySelector('h2').focus({preventScroll:true});
+                card.scrollIntoView({block:'start', behavior:reduce() ? 'instant' : 'smooth'});
+            });
+        }
+        jump.addEventListener('change', () => sections.find(item => item.link.hash === jump.value)?.link.click());
+        let disclosure;
+        const normalize = value => value.toLowerCase().replace(/[-_]/g, ' ');
+        function filter() {
+            const terms = normalize(search.value).trim().split(/\s+/).filter(Boolean);
+            const searching = terms.length > 0;
+            if (searching && !disclosure) {
+                disclosure = new Map([...document.querySelectorAll('main details')].map(d => [d, d.open]));
+            }
+            let matches = 0;
+            for (const {card, link, rows, option} of sections) {
+                const context = card.querySelector('h2').textContent + ' ' +
+                    (card.querySelector(':scope > .note')?.textContent || '');
+                for (const row of rows) {
+                    const group = row.closest('details')?.querySelector('summary')?.textContent || '';
+                    if (row.tagName === 'DETAILS' && searching) row.open = false;
+                    // Index labels and choices, never editable text or the live reading list.
+                    const text = normalize([context, group, row.dataset.aliases, row.closest('details')?.dataset.aliases, row.textContent,
+                        row.querySelector('input, select, textarea')?.id].join(' '));
+                    row.hidden = !terms.every(term => text.includes(term));
+                    if (!row.hidden) {
+                        ++matches;
+                        if (searching && row.tagName === 'DETAILS') row.open = true;
+                    }
+                }
+                for (const details of card.querySelectorAll('details')) {
+                    if (!details.querySelector('label')) continue;
+                    const hasMatch = rows.some(row => !row.hidden && details.contains(row));
+                    details.hidden = searching && !hasMatch;
+                    if (searching && hasMatch) details.open = true;
+                }
+                card.hidden = link.hidden = option.hidden = searching && rows.every(row => row.hidden);
+            }
+            if (!searching && disclosure) {
+                disclosure.forEach((open, details) => { details.open = open; });
+                disclosure = null;
+            }
+            jump.hidden = searching && !matches;
+            clear.hidden = !searching;
+            empty.hidden = !searching || matches !== 0;
+            count.textContent = searching && matches ? matches + (matches === 1 ? ' match' : ' matches') : '';
+            if (window.scrollY) window.scrollTo(0, 0);
+            track();
+        }
+        function reset() {
+            search.value = '';
+            filter();
+            search.focus();
+        }
+        search.addEventListener('input', filter);
+        search.addEventListener('keydown', e => {
+            if (e.key === 'Escape' && search.value) {
+                e.preventDefault();
+                reset();
+            }
+        });
+        clear.addEventListener('click', reset);
+        empty.querySelector('button').addEventListener('click', reset);
+        measure();
+        if (location.hash === '#search') search.focus();
+    }
+
+    setupNavigation();
 
     const hydrateVoices = () => {
         const browserVoices = getVoicesFromBrowser();

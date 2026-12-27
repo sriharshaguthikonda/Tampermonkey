@@ -285,7 +285,13 @@
             document.body.appendChild(uiPanel);
             this.overlayPanel = uiPanel;
             this.applyOverlayPanelPosition(this.CONFIG.OVERLAY_POSITION);
+            window.__TTSProfile?.watchTheme?.(uiPanel);
             const modeKey = 'ttsOverlayMode:' + this.settingsProfile;
+            globalThis.chrome?.storage?.onChanged?.addListener((changes, area) => {
+                if (area === 'local' && changes[modeKey]) {
+                    this.setOverlayMode?.(changes[modeKey].newValue || 'auto');
+                }
+            });
             if (uiPanel.querySelector) this.installOverlayModes(uiPanel,
                 done => chrome.storage.local.get(modeKey, items => {
                     if (!chrome.runtime.lastError) done(items?.[modeKey]);
