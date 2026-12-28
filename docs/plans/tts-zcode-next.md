@@ -1,10 +1,35 @@
 # Z Code work plan for the TTS reader
 
-27 December 2026 · Implementation through [2ddbfde](https://github.com/sriharshaguthikonda/Tampermonkey/commit/2ddbfde) · [Open issues](https://github.com/sriharshaguthikonda/Tampermonkey/issues?q=is%3Aissue+is%3Aopen)
+28 December 2026 · Working branch `enhance-tts-functionality` through [ac145ca](https://github.com/sriharshaguthikonda/Tampermonkey/commit/ac145ca) · [Open issues](https://github.com/sriharshaguthikonda/Tampermonkey/issues?q=is%3Aissue+is%3Aopen)
 
-**Next up are [#18](https://github.com/sriharshaguthikonda/Tampermonkey/issues/18) and [#22](https://github.com/sriharshaguthikonda/Tampermonkey/issues/22).** For #18, compare observer registration and startup isolation in the maintained readers. For #22, inject a rejected profile write before changing the save logic. Work on separate paths and coordinate edits to the shared namespace. Leave Options V2 behind the #22 checks.
+**Seven follow-ups closed.** Extension 1.48, the matching Windows helper and userscript 3.32 passed development and production builds, 26 root scripts, the native host tests and 24 isolated Edge checks. Testing used temporary profiles, synthetic pages, simulated server responses and real browser speech events. The installed helper and profiles were left alone.
 
-## Completed on the working branch
+| Issue | Implementation and earlier revision for rollback | Evidence |
+| --- | --- | --- |
+| #18 | e2270a7 after f8e44c7, with detached-node cleanup in bc3b63a. The maintained userscript shares observer scheduling, startup isolation and protected diagnostics. | Navigation, unsubscribe during deferred delivery, streaming queue limits, reload and content-free diagnostics passed. |
+| #22 | 8de2fae after e2270a7. The worker serializes profile writes. Options, the popup and overlay retain failed edits and offer retry. | Edge rejected an oversized sync item. Retry, switching profiles, stale acknowledgements and a browser restart preserved the correct values. |
+| #23, #33, #34 | bc3b63a after 8de2fae. Both overlays use readable themes and keep the handle clear of the composer and active word. | Checked keyboard and touch, theme changes, compact mode after reload, nested scrolling, reduced motion, range and paragraph fallbacks and 200% text zoom. |
+| #32 | f3fd950 after bc3b63a. A continuous Options page with nine sections, search, profile and theme controls. See the [control inventory](tts-options-inventory.md). | All 84 baseline IDs and 13 bindings remain. Verified the popup search shortcut, labels, focus, System theme, 320 px layout and 200% Edge zoom. |
+| #36 | 36b3af0 after f3fd950. Popup, panel and helper explain waiting and expose failed replies. | Auto-read off, incomplete text, helper loss, blocked ownership, paused and offline sources, cross-profile retry at the original offset and worker restart passed. |
+| #35 | 1f9b5d8 after 36b3af0. Both readers explain applied rates and offer a 1× reset. 8418944 tests explicit selection and restoration. | Thirty short trials passed with David and James. [Measurements and pause caveats](../Research/tts-speed-ava/README.md#explicit-local-voices-on-28-december-2026). Listening remains open. |
+| #19, #21 | ac145ca after 8418944. Bootstrap preserves newer settings received during a stalled initial read. | In Edge a delayed result used to re-enable Global paste after it was disabled. The same scenario now preserves the user's choice. An isolated setter failure and timeout each produced one initialization and one listener. The synthetic composer accepted one neutral paste and respected dialogs, menus and other editors. |
+
+### What remains
+
+- **#19** needs a neutral paste outside an editor in the previously affected and working profiles on the same build, with sending disabled and empty drafts. The signed-out guest request returned HTTP 403 before any paste.
+- **#21** needs the same live comparison to confirm one initialization and one listener in each profile. Record the startup and paste results separately.
+- **#35** needs listening for missed words, clipping and pause latency at the higher local rates. Keep automatic routing and the extension's 2× server cap unchanged.
+- **#20** stays behind ChatGPT verification. Review licenses and the existing adapter work before the single-site pilot. No additional host permission was added.
+
+### Using the changes
+
+Open Options and search for a setting, for example “chime”. Choose the intended site profile before editing. Shared playback controls apply across participating browser profiles. Wait for Saved. After an error, keep the view open, correct the input if necessary and choose Retry. Reset preview only restores overlay mode and position. System follows browser appearance. Open Last playback rate in the overlay to return new speech to 1×.
+
+Deploy the Windows helper and extension together. For rollback, restore the prior matching pair and preserve settings. Correct an automatic userscript update with a higher version on the same update URLs. The prior released pair was extension 1.41 and userscript 3.29.
+
+Fourteen local Z Code assignments covered planning, implementation drafts, tests, independent review and the quick guide. Independent review found a stale detached-node path. The lead corrected those proposals, replaced a test that could pass without visible controls and verified the integrated changes. Raw worker receipts, screenshots and individual timing traces stay outside Git.
+
+## Previous release
 
 Extension 1.41 and userscript 3.29 passed both builds, 26 root scripts, the Windows host suite and 18 isolated Edge checks. The Edge tests use temporary profiles, real Web Audio and a local host. Synthetic replies and server responses make the failure cases reproducible. They do not establish adoption in an installed profile.
 
@@ -32,7 +57,7 @@ The owner confirmed four live passes. Use these as regression checks after every
 
 The earlier release in PR #37 used extension 1.38 and userscript 3.26. Both builds, 21 root scripts, the Windows host suite and 15 isolated Edge checks passed. The four live results came from the owner. Record any additional voice, build and profile combinations separately.
 
-## Execution order
+## Original execution order and regression checklist
 
 1. **Check userscript parity.** Start #18 with the observer bus and diagnostics. Keep #6, #7, #10 and #11 as regression checks.
 2. **Make writes observable.** Complete #22 before enabling new settings. Run the #19 and #21 profile comparison in a separate session when the appropriate profiles are available.

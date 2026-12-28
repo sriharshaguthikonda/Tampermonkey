@@ -43,12 +43,13 @@ Verification:
 
 Start with the [next Z Code implementation plan](docs/plans/tts-zcode-next.md). See the [previous handoff](docs/plans/tts-zcode-handoff.md), [Ava measurements](docs/Research/tts-speed-ava/README.md) and [decision 0002](docs/decisions/0002-ava-speed-ceiling.md).
 
-Status (2026-12-26):
+Status (2026-12-28):
 - Shipped: afee2b2 finds sentence ends on the cleaned text while a reply streams, so the third reply in one tab no longer waits for generation to end (extension 1.37, userscript 3.25).
 - Shipped: e49129e stops reading with a notice when a browser-voice utterance ends without starting, as in a muted tab, instead of skipping the reply in silence (extension 1.38, userscript 3.26).
 - Reviewed: an independent review of both commits found no code defect; the test gaps it found are closed in 445454e and 80801aa.
 - Decided: Ava speaks at 2x at most through Edge, measured twice. Other online natural voices were not measured. Caps, voice choice and routing are unchanged.
 - The owner reported live passes for cross-profile playback (#29), double-click seeking (#30), sequential reply streaming (#31) and recovery after unmuting. Both builds, 21 root scripts, the native host suite and 15 isolated Edge checks passed. The live report did not identify every profile, build or voice tested.
 - On 27 December, extension 1.41 and userscript 3.29 completed #6, #7, #10, #11 and #26–#28. A failed server sentence now waits for explicit retry. Update the Windows helper with the extension to keep a pending alert from restarting a failed read.
-- Next are observer and diagnostics parity in #18 and save failures in #22. Edge limits streaming through getEffectiveQueueLookahead() and the userscript caps maxIndex directly. Track voice speed feedback separately in #35.
+- On 28 December, extension 1.48 and userscript 3.32 on the working branch include observer and diagnostics parity, checked saves with retry, readable overlay controls, scrolling fixes, searchable Options and source-aware recovery. #18, #22, #23, #32, #33, #34 and #36 are closed. Use the matching Windows helper.
+- #19 and #21 have isolated Edge coverage for startup, paste and late sync. The live profile comparison remains. #35 has [local timing measurements](docs/Research/tts-speed-ava/README.md#explicit-local-voices-on-28-december-2026) and needs listening checks. Keep #20 behind ChatGPT verification.
 - Open: a faster local backend, items 1 to 3 in decision 0002.
