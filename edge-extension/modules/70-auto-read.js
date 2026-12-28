@@ -1073,6 +1073,7 @@
                 utterance.__tmxSessionId = this.playbackSessionId;
                 const preferredVoice = this.resolvePreferredVoice(speakerEmoji, { forceBrowser: forceBrowserVoiceRouting });
                 if (preferredVoice) utterance.voice = preferredVoice;
+                const requestedRate = this.CONFIG.SPEECH_RATE;
                 utterance.rate = this.getSafeSpeechRate(preferredVoice);
                 utterance.volume = this.getSpeechVolume();
 
@@ -1084,7 +1085,9 @@
                 }
 
                 utterance.onstart = () => {
-                    if (!this.isStaleUtterance(utterance)) this.channel?.audio('start','browser');
+                    if (this.isStaleUtterance(utterance)) return;
+                    this.showPlaybackRate?.(requestedRate, utterance.rate, utterance.voice);
+                    this.channel?.audio('start','browser');
                 };
                 utterance.onend = () => {
                     if (this.isStaleUtterance(utterance)) {
@@ -1478,6 +1481,7 @@
                 throw new Error('No server voice selected');
             }
 
+            const requestedRate = this.CONFIG.SPEECH_RATE;
             const safeSpeed = this.getSafeServerSpeed();
             const normalizedRequestId = (typeof requestId === 'string' && requestId.trim())
                 ? requestId.trim()
@@ -1520,6 +1524,7 @@
             }
             return {
                 audioBuffer,
+                requestedRate, safeSpeed,
                 sampleRate: response.sampleRate,
                 audioLength: response.audioLength
             };
@@ -1759,6 +1764,8 @@
                 };
                 this.serverPlaybackStartTime = context.currentTime;
                 source.start(0);
+                this.showPlaybackRate?.(prepared.payload.requestedRate ?? this.CONFIG.SPEECH_RATE,
+                    prepared.payload.safeSpeed, null, true);
             } catch {
                 if (current()) this.failServerSentence(state, sentenceIndex, phase);
                 return;
@@ -1966,6 +1973,7 @@
             this.ttsActive = true;
             this.isPaused = false;
 
+            const requestedRate = this.CONFIG.SPEECH_RATE;
             const safeSpeed = this.getSafeServerSpeed();
             const requestId = this.generateServerRequestId({
                 playbackSessionId: this.playbackSessionId,
@@ -2046,6 +2054,7 @@
                     if (sessionId !== this.playbackSessionId) return;
                     if (this.coordinated?.() && !this.channel.allowed()) return;
                     source.start(0);
+                    this.showPlaybackRate?.(requestedRate, safeSpeed, null, true);
                     this.channel?.audio('start','server');
                 })
                 .catch(() => {

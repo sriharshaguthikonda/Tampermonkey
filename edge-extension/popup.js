@@ -676,6 +676,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                     if (notice.textContent !== hint) notice.textContent = hint;
                     updateProgress(response.progress);
+                    document.getElementById('lastRate').textContent = response.lastRateLabel
+                        ? 'Last playback · ' + response.lastRateLabel : 'Requested speed · No playback yet';
                     if (response.profile) {
                         activeProfile = response.profile;
                     }

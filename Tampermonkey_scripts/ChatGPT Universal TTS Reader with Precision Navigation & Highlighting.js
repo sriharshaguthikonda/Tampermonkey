@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         *** ChatGPT Universal TTS Reader with Precision Navigation & Highlighting (Ignore Content Root)
 // @namespace    http://tampermonkey.net/
-// @version      3.31
+// @version      3.32
 // @description  TTS reader skips designated UI elements under #content-root
 // @author       Your Name (updated by AI)
 // @run-at       document-start
@@ -3147,6 +3147,66 @@
             return this.currentVoice || this.findFemaleVoice() || this.findEnglishVoice();
         },
 
+        isLikelyUnstableVoice(voice) {
+            if (!voice) return false;
+            const name = (voice.name || '').toLowerCase();
+            if (!name) return false;
+            if (/zira|david|mark|hazel|susan|desktop/.test(name)) return true;
+            if (name.includes('microsoft') && !name.includes('natural') && !name.includes('neural')) return true;
+            return false;
+        },
+
+        showPlaybackRate(requested, applied, voice, server = false) {
+            // SpeechSynthesisUtterance.rate is a float. Ignore representation noise at 1.6 or 2.3.
+            if (Number.isFinite(applied)) applied = Number(applied.toFixed(3));
+            const label = server ? 'Server' : 'Browser';
+            const speed = Number.isFinite(applied) ? applied + '× applied' : 'rate unknown';
+            let reason = '';
+            if (applied < requested && this.fastVoiceFailures?.has(voice?.voiceURI)) reason = ' Reduced after a voice error.';
+            else if (Number.isFinite(applied) && applied < requested) reason = applied === 3 ? ' Tested local limit.' : ' Voice stability limit.';
+            else if (/Microsoft Ava Online \(Natural\)/i.test(voice?.name) && requested > 2) {
+                reason = ' Ava Online plateaued near 2× in tests.';
+            }
+            if (applied === 3 && this.isFastVoiceEligible(voice)) {
+                const measured = voice.name.startsWith('Microsoft David ') ? '3.02' : '2.96';
+                reason += ' Edge 159 short passage measured ' + measured + '× the 1× speed.';
+            }
+            this.lastRateLabel = label + ' · ' + requested + '× requested · ' + speed +
+                '. Throughput unmeasured for this reading.' + reason;
+            const info = globalThis.document?.getElementById?.('tts-rate-info');
+            if (info) info.textContent = this.lastRateLabel;
+        },
+
+        isFastVoiceEligible(voice) {
+            const uri = voice?.name === this.CONFIG.VOICE_PREFERENCES.preferredVoice
+                ? this.currentVoice?.voiceURI : '';
+            return typeof uri === 'string' && uri.length > 0 && voice?.voiceURI === uri &&
+                voice.localService === true && !this.fastVoiceFailures?.has(uri) &&
+                (voice.name === 'Microsoft David - English (United States)' ||
+                 voice.name === 'Microsoft James - English (Australia)');
+        },
+
+        noteFastVoiceFailure(utterance, error) {
+            if (!error?.error || ['canceled', 'interrupted', 'aborted'].includes(error.error)) return;
+            const cap = Math.max(0.5, Number(this.CONFIG.UNSTABLE_VOICE_RATE_CAP) || 1.6);
+            if (!(utterance?.rate > Math.fround(cap)) || !this.isFastVoiceEligible(utterance.voice)) return;
+            this.fastVoiceFailures ??= new Set();
+            this.fastVoiceFailures.add(utterance.voice.voiceURI);
+            this.showNotification?.('Voice error. The next attempt uses a lower rate.');
+            return true;
+        },
+
+        getSafeSpeechRate(preferredVoice = null) {
+            const configuredRate = Number(this.CONFIG.SPEECH_RATE);
+            if (!Number.isFinite(configuredRate)) return 1;
+            // Only these explicitly selected Windows voices were measured above 2x.
+            const cap = this.isFastVoiceEligible(preferredVoice)
+                ? 3 : Math.max(0.5, Number(this.CONFIG.UNSTABLE_VOICE_RATE_CAP) || 1.6);
+            if (configuredRate <= cap) return configuredRate;
+            if (!this.isLikelyUnstableVoice(preferredVoice)) return configuredRate;
+            return cap;
+        },
+
         extractSpeakerEmojiFromLeadingLabel(text) {
             const source = String(text || '').trim();
             if (!source) return '';
@@ -3263,11 +3323,12 @@
 
         createUtterance(text, speakerEmoji = '') {
             const utterance = new SpeechSynthesisUtterance(text);
-            utterance.rate = this.CONFIG.SPEECH_RATE;
+            utterance.__requestedRate = this.CONFIG.SPEECH_RATE;
             utterance.pitch = this.CONFIG.VOICE_PREFERENCES.pitch;
             utterance.volume = this.CONFIG.VOICE_PREFERENCES.volume;
 
             const voice = this.getVoiceForSpeakerEmoji(speakerEmoji);
+            utterance.rate = this.getSafeSpeechRate(voice);
             if (voice) {
                 utterance.voice = voice;
             }
@@ -4982,6 +5043,7 @@
             this.ttsActive = true;
             this.isPaused = false;
             const utterance = this.createUtterance(text, speakerEmoji);
+            utterance.onstart = () => this.showPlaybackRate(utterance.__requestedRate, utterance.rate, utterance.voice);
 
             if (this.CONFIG.WORD_HIGHLIGHT_ENABLED) {
                 utterance.onboundary = (event) => this.highlightCurrentWord(event);
@@ -4996,6 +5058,7 @@
                 }
             };
             utterance.onerror = (e) => {
+                if (this.noteFastVoiceFailure(utterance, e)) return this.stopTTS(false);
                 diagnostics.log('error', 'Speech failed');
                 this.ttsActive = false;
                 this.revertParagraph();
@@ -5047,6 +5110,7 @@
 
             utterance.onstart = () => {
                 utterance.__tmxStarted = true;
+                this.showPlaybackRate(utterance.__requestedRate, utterance.rate, utterance.voice);
                 this.onUtteranceStart(index, startCharOffset);
             };
             if (this.CONFIG.WORD_HIGHLIGHT_ENABLED) {
@@ -5056,7 +5120,10 @@
                 if (utterance.__tmxStarted === false) return this.onUtteranceEndedUnstarted(index);
                 this.onUtteranceEnd(index);
             };
-            utterance.onerror = (e) => this.onUtteranceError(index, e);
+            utterance.onerror = (e) => {
+                if (this.noteFastVoiceFailure(utterance, e)) return this.stopTTS(false);
+                this.onUtteranceError(index, e);
+            };
 
             this.queuedParagraphs.add(index);
             this.speechSynthesis.speak(utterance);
@@ -5291,8 +5358,10 @@
         playServerAudio(url, attempt) {
             const audio = new Audio(url);
             this.currentServerAudio = audio;
+            const requestedRate = this.CONFIG.SPEECH_RATE;
             audio.onplay = () => {
                 if (this.serverAttempt !== attempt) return;
+                this.showPlaybackRate(requestedRate, null, null, true);
                 this.ttsActive = true;
                 this.isPaused = false;
             };
@@ -6142,9 +6211,13 @@
                     <button type="button" title="Restore the default overlay position and Auto-collapse">Reset preview</button>
                 </div>
                 
-                <label for="tts-speed" style="display:block; margin-bottom:4px;">Speed: <span id="speed-value">${this.CONFIG.SPEECH_RATE.toFixed(1)}</span>x</label>
+                <label for="tts-speed" style="display:block; margin-bottom:4px;">Requested speed: <span id="speed-value">${this.CONFIG.SPEECH_RATE.toFixed(1)}</span>x</label>
                 <input type="range" id="tts-speed" min="0.5" max="5" step="0.1" value="${this.CONFIG.SPEECH_RATE}" style="width:100%;">
-                
+                <details style="font-size:12px;margin-bottom:6px">
+                    <summary style="cursor:pointer">Last playback rate</summary>
+                    <div id="tts-rate-info">No playback yet.</div>
+                    <button type="button" id="tts-normal-rate">Use 1× speed</button>
+                </details>
                 <div style="border-top: 1px solid rgba(255,255,255,0.2); margin-top: 6px; padding-top: 6px;">
                 
                 <label for="tts-voice-select" style="display:block; margin-bottom:4px;">Voice:</label>
@@ -6246,6 +6319,12 @@
                 });
             
             const speedInput = document.getElementById('tts-speed');
+            document.getElementById('tts-normal-rate')?.addEventListener('click', () => {
+                speedInput.value = '1';
+                speedInput.dispatchEvent(new Event('input'));
+                speedInput.dispatchEvent(new Event('change'));
+                this.showNotification('New speech will use 1×. Stop and play again to replace queued speech.');
+            });
             speedInput.addEventListener('input', e => {
                 this.CONFIG.SPEECH_RATE = parseFloat(e.target.value);
                 this.CONFIG.VOICE_PREFERENCES.rate = this.CONFIG.SPEECH_RATE;
@@ -6680,7 +6759,7 @@
             let pointer = null, startX, startY, origLeft, origTop;
             el.addEventListener('pointerdown', e => {
                 if (pointer !== null || e.button !== 0) return;
-                if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(e.target.tagName)) return;
+                if (e.target.closest('input, textarea, button, select, label, summary')) return;
                 pointer = e.pointerId;
                 el.setPointerCapture(pointer);
                 startX = e.clientX;

@@ -5,6 +5,9 @@ const vm = require('node:vm');
 const source = fs.readFileSync('Tampermonkey_scripts/ChatGPT Universal TTS Reader with Precision Navigation & Highlighting.js','utf8');
 const start = source.indexOf('        serverAudioKey(text, index) {');
 const end = source.indexOf('        isPlaybackSessionActive()', start);
+const rateStart = source.indexOf('        showPlaybackRate(');
+const rateEnd = source.indexOf('        isFastVoiceEligible(', rateStart);
+assert.ok(rateStart > 0 && rateEnd > rateStart);
 assert.ok(start > 0 && end > start);
 assert.match(source,/serverVoiceEnabled: false/);
 const step = () => new Promise(resolve => setImmediate(resolve));
@@ -29,7 +32,7 @@ function fixture() {
         if(mode==='delay') await new Promise(resolve=>pending.push(resolve));
         return {ok:mode!=='http',json:async()=>({audioUrl:text})};
     };
-    const r=vm.runInNewContext('({'+source.slice(start,end)+'})',{
+    const r=vm.runInNewContext('({'+source.slice(rateStart,rateEnd)+source.slice(start,end)+'})',{
         URL, AbortController, fetch, Audio, location:{pathname:'/fixture'}, setTimeout, clearTimeout
     });
     Object.assign(r,{
@@ -47,6 +50,8 @@ async function recovery(mode) {
     const {r,audio,log,notes,set}=fixture();
     r.continueServerPlayback(0,0);
     await step();
+    assert.match(r.lastRateLabel, /Server.*1× requested.*rate unknown/);
+    assert.doesNotMatch(r.lastRateLabel, /2×|applied/);
     const oldEnd=audio[0].onended;
     set(mode);
     oldEnd();

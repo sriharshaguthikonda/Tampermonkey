@@ -35,7 +35,7 @@
             let pointer = null, startX, startY, origLeft, origTop;
             el.addEventListener('pointerdown', e => {
                 if (pointer !== null || e.button !== 0) return;
-                if (e.target.closest('input, textarea, button, select, label')) return;
+                if (e.target.closest('input, textarea, button, select, label, summary')) return;
                 pointer = e.pointerId;
                 el.setPointerCapture(pointer);
                 startX = e.clientX;

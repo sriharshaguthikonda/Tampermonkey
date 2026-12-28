@@ -352,6 +352,28 @@
                 || voices[0];
         },
 
+        showPlaybackRate(requested, applied, voice, server = false) {
+            // SpeechSynthesisUtterance.rate is a float. Ignore representation noise at 1.6 or 2.3.
+            if (Number.isFinite(applied)) applied = Number(applied.toFixed(3));
+            const label = server ? 'Server' : 'Browser';
+            const speed = Number.isFinite(applied) ? applied + '× applied' : 'rate unknown';
+            let reason = '';
+            if (server && requested > applied) reason = ' Server limit is 2×.';
+            else if (applied < requested && this.fastVoiceFailures?.has(voice?.voiceURI)) reason = ' Reduced after a voice error.';
+            else if (Number.isFinite(applied) && applied < requested) reason = applied === 3 ? ' Tested local limit.' : ' Voice stability limit.';
+            else if (/Microsoft Ava Online \(Natural\)/i.test(voice?.name) && requested > 2) {
+                reason = ' Ava Online plateaued near 2× in tests.';
+            }
+            if (applied === 3 && this.isFastVoiceEligible(voice)) {
+                const measured = voice.name.startsWith('Microsoft David ') ? '3.02' : '2.96';
+                reason += ' Edge 159 short passage measured ' + measured + '× the 1× speed.';
+            }
+            this.lastRateLabel = label + ' · ' + requested + '× requested · ' + speed +
+                '. Throughput unmeasured for this reading.' + reason;
+            const info = globalThis.document?.getElementById?.('tts-rate-info');
+            if (info) info.textContent = this.lastRateLabel;
+        },
+
         isFastVoiceEligible(voice) {
             const uri = this.CONFIG.VOICE_URI;
             return typeof uri === 'string' && uri.length > 0 && voice?.voiceURI === uri &&
@@ -363,9 +385,10 @@
         noteFastVoiceFailure(utterance, error) {
             if (!error?.error || ['canceled', 'interrupted', 'aborted'].includes(error.error)) return;
             const cap = Math.max(0.5, Number(this.CONFIG.UNSTABLE_VOICE_RATE_CAP) || 1.6);
-            if (!(utterance?.rate > cap) || !this.isFastVoiceEligible(utterance.voice)) return;
+            if (!(utterance?.rate > Math.fround(cap)) || !this.isFastVoiceEligible(utterance.voice)) return;
             this.fastVoiceFailures ??= new Set();
             this.fastVoiceFailures.add(utterance.voice.voiceURI);
+            this.showNotification?.('Voice error. The next attempt uses a lower rate.');
         },
 
         getSafeSpeechRate(preferredVoice = null) {

@@ -55,6 +55,7 @@
             const forceBrowserVoiceRouting = this.shouldUseEmojiVoiceRoutingForParagraph(para);
             const preferredVoice = this.resolvePreferredVoice(speakerEmoji, { forceBrowser: forceBrowserVoiceRouting });
             if (preferredVoice) utterance.voice = preferredVoice;
+            utterance.__requestedRate = this.CONFIG.SPEECH_RATE;
             utterance.rate = this.getSafeSpeechRate(preferredVoice);
             utterance.volume = this.getSpeechVolume();
             utterance.__tmxStartOffset = startOffset;
@@ -130,6 +131,7 @@
                 });
                 return;
             }
+            if (utterance) this.showPlaybackRate?.(utterance.__requestedRate, utterance.rate, utterance.voice);
             this.channel?.audio('start','browser');
             this.ttsActive = true;
             this.isPaused = false;

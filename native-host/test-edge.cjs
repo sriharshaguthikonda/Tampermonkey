@@ -295,7 +295,17 @@ async function overlayModes(a) {
     await page.mouse.move(1,1);
     await delay(4250);
     assert(await details.isVisible());
-    const rate=await panel.locator('#tts-speed').inputValue();
+    const speed=panel.locator('#tts-speed');
+    const previous=await speed.inputValue();
+    await speed.fill('3');
+    const summary=panel.locator('summary').filter({hasText:'Last playback rate'});
+    await summary.click();
+    await panel.getByRole('button',{name:'Use 1× speed'}).click();
+    assert.equal(await speed.inputValue(),'1');
+    assert.equal(await panel.locator('#speed-value').textContent(),'1.0');
+    await summary.click();
+    await speed.fill(previous);
+    const rate=await speed.inputValue();
     await mode('Auto-collapse').click();
     await delay(4100);
     assert(await details.isVisible(), 'hover must suspend auto-collapse');

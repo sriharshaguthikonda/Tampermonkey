@@ -436,6 +436,7 @@
                     TTSReader.refreshParagraphsIfNeeded(false);
                     sendResponse({
                         state: getPlaybackState(),
+                        lastRateLabel: TTSReader.lastRateLabel || '',
                         waitingForSentence: Boolean(TTSReader.replyStream?.waiting ||
                             (TTSReader.channel?.pending && !TTSReader.channel.pending.earlyId &&
                              !TTSReader.channel.busy && TTSReader.CONFIG.AUTO_READ_NEW_MESSAGES)),

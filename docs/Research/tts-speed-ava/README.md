@@ -72,3 +72,26 @@ node native-host/diag-speech-events.cjs   # one short utterance in eight launch 
 ```
 
 Both runs re-check to 34 of 34 valid. The benchmark keeps the machine silent. The diagnostic drops that safeguard in two of its eight variants, so run it where a brief sound is acceptable. Online natural voices appear only with the launch recipe built into the two scripts.
+
+## Explicit local voices on 28 December 2026
+
+Edge 159.0.4402.78 on Windows x64, local Web Speech, muted. The test selected the exact voice and checked the reader's resolved URI before speaking. Each cell below gives the median of three trials of the same 15-word passage. All 30 trials produced start and end events and 15 strictly ordered word boundaries. Sentence events were excluded. Dispatch latency is separate from speech duration.
+
+| Requested and applied | David duration (ms) | David dispatch (ms) | James duration (ms) | James dispatch (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 1× | 5723.3 | 56.6 | 6333.6 | 54.4 |
+| 2× | 3164.8 | 54.5 | 3680.8 | 60.6 |
+| 2.25× | 2857.2 | 58.4 | 3311.3 | 53.8 |
+| 2.5× | 2587.3 | 52.6 | 2969.1 | 60.6 |
+| 3× | 1895.3 | 54.7 | 2136.4 | 51.1 |
+
+At a request of 3× the baseline duration divided by the trial duration gives 3.02× for Microsoft David (United States) and 2.96× for Microsoft James (Australia). A separate single 102-word trial on 27 December took 22.95 s and 13.02 s for David at 2× and 3× respectively. James took 23.68 s and 16.56 s. These are passage-specific measurements. Each new reading reports its actual requested and applied rates separately from this reference.
+
+A separate muted control paused at the third word. The browser reported paused while more events arrived. At 1.6 seconds the count was five at 1× and nine at 3× on both voices. It remained unchanged for another 1.4 seconds. On resume the indices increased in order. Cancel followed by a seek to a known word produced the intended suffix with no obsolete boundaries and nonempty highlight ranges. This cannot establish audible pause latency, clipping or intelligibility. Keep #35 open for listening. The server still has its own 2× limit. The optional userscript URL backend supplies no applied rate.
+
+```powershell
+foreach ($voice in 'Microsoft David -','Microsoft James -') {
+    node native-host/bench-ava.cjs --voice $voice --short-only --rates 1,2,2.25,2.5,3 --pairs 3 --out "$env:TEMP/$voice.json"
+    node native-host/bench-ava.cjs --report "$env:TEMP/$voice.json"
+}
+```

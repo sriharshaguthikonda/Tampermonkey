@@ -2,7 +2,7 @@
 // Ava speaking-rate benchmark: does a rate above 2x make an online natural voice
 // faster, how long are punctuation pauses, and how much idle time sits between
 // queued utterances? Read-only: disposable headless Edge, neutral text, loopback page.
-//   node native-host/bench-ava.cjs [--rates 1,1.5,2,2.5,3,4] [--long-rates 2,3] [--pairs 3] [--voice SUBSTRING] [--out FILE]
+//   node native-host/bench-ava.cjs [--rates 1,1.5,2,2.5,3,4] [--short-only] [--long-rates 2,3] [--pairs 3] [--voice SUBSTRING] [--out FILE]
 //   node native-host/bench-ava.cjs --report FILE  (re-check a saved run from its events, no browser; prints the same tables, writes nothing)
 // Set PLAYWRIGHT_PATH to a local playwright package if it is not installed here.
 'use strict';
@@ -17,7 +17,8 @@ function arg(name, dflt) {
     return i + 1 < argv.length ? argv[i + 1] : dflt;
 }
 const RATES = String(arg('rates', '1,1.5,2,2.5,3,4')).split(',').map(Number);
-const LONG_RATES = String(arg('long-rates', '2,3')).split(',').map(Number);
+const SHORT_ONLY = argv.includes('--short-only');
+const LONG_RATES = SHORT_ONLY ? [] : String(arg('long-rates', '2,3')).split(',').map(Number);
 const PAIRS = Number(arg('pairs', 3));
 const VOICE_SUB = arg('voice', '');
 const REPORT_AT = argv.indexOf('--report');
@@ -41,10 +42,19 @@ const PAGE = '<!doctype html><meta charset="utf-8"><title>ava-bench</title><butt
 const med = xs => { const a = xs.filter(x => x != null).sort((x, y) => x - y), h = a.length >> 1; return a.length ? (a.length % 2 ? a[h] : (a[h - 1] + a[h]) / 2) : null; };
 const r2 = x => x == null ? null : Number(x.toFixed(2));
 const show = x => x == null ? '-' : r2(x);
-const withTimeout = (p, ms) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(Error('node-timeout')), ms))]);
+async function withTimeout(promise, ms) {
+    let timer;
+    try {
+        const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(Error('node-timeout')), ms);
+        });
+        return await Promise.race([promise, timeout]);
+    } finally { clearTimeout(timer); }
+}
 
 function validate(tr, passage, multi = false) {
     if (!tr || tr.timedOut) return tr ? 'watchdog-timeout' : 'node-timeout';
+    if (tr.substituted) return 'voice-unavailable-or-substituted';
     if (!tr.tStart) return 'no-start-event';
     if (tr.words !== WORDS(passage)) return 'boundary-count-' + tr.words + '-expected-' + WORDS(passage);
     if (!multi) {
@@ -77,6 +87,7 @@ function report(trials, rates, longRates) {
     const summary = {};
     for (const [label, rs] of [['S', rates], ['L', [...longRates, 1]]]) for (const rate of rs) {
         const rows = at(label, rate), all = trials.filter(t => t.passage === label && t.rate === rate);
+        if (!all.length) continue;
         const se = stat(rows, 'startToEnd');
         summary[label + '@' + rate] = { valid: rows.length, total: all.length, ...se,
             dispatchToStart: med(rows.map(t => t.dispatchToStart)), firstToLastWord: med(rows.map(t => t.firstToLastWord)) };
@@ -87,8 +98,13 @@ function report(trials, rates, longRates) {
         const base = med(at(label, 1).map(t => t.startToEnd)), two = med(at(label, 2).map(t => t.startToEnd));
         for (const rate of new Set(trials.filter(t => t.passage === label && t.valid).map(t => t.rate))) {
             const m = med(at(label, rate).map(t => t.startToEnd));
-            if (base && m) console.log(label + ' rate ' + rate + ': effective speed ' + r2(base / m) + 'x, gain over 2x ' + r2(two / m - 1));
+            if (base && m) console.log(label + ' rate ' + rate + ': effective speed ' + r2(base / m) + 'x' +
+                (two ? ', gain over 2x ' + r2(two / m - 1) : ''));
         }
+    }
+    if (!trials.some(t => t.passage !== 'S')) {
+        console.log('INVALID ' + trials.filter(t => !t.valid).length);
+        return summary;
     }
     const p = med(valid('P').map(t => t.startToEnd)), q = med(valid('Q').map(t => t.startToEnd));
     if (p != null && q != null) {
@@ -147,6 +163,7 @@ function report(trials, rates, longRates) {
         await page.evaluate(() => {
             const r = window.__TTSNS.TTSReader, syn = window.speechSynthesis;
             r.CONFIG.VOICE_URI = '';
+            r.logPlaybackGuardEvent = () => {}; // The standalone probe has no playback coordinator.
             const pick = sub => {
                 const voices = syn.getVoices() || [];
                 if (sub) return voices.find(v => (v.name || '').includes(sub)) || null;
@@ -162,7 +179,12 @@ function report(trials, rates, longRates) {
             });
             window.__trial = cfg => new Promise(resolve => {
                 const chosen = cfg.voiceName ? (syn.getVoices() || []).find(v => v.name === cfg.voiceName) : null;
+                r.CONFIG.VOICE_URI = cfg.explicit && chosen ? chosen.voiceURI : '';
                 r.CONFIG.SPEECH_RATE = cfg.rate;
+                if (!chosen || (cfg.explicit && r.resolvePreferredVoice()?.voiceURI !== chosen.voiceURI)) {
+                    resolve({timedOut:false, substituted:true, errors:[], boundaries:[], words:0});
+                    return;
+                }
                 const assigned = chosen ? r.getSafeSpeechRate(chosen) : null;
                 const boundaries = [], errors = [];
                 const slots = cfg.sentences ? cfg.sentences.map(() => ({ start: null, end: null })) : null;
@@ -178,15 +200,17 @@ function report(trials, rates, longRates) {
                 const make = (text, slot) => {
                     const u = new SpeechSynthesisUtterance(text);
                     if (chosen) { u.voice = chosen; u.lang = chosen.lang; }
-                    u.rate = cfg.rate; u.pitch = 1; u.volume = 0.00001;
+                    u.rate = assigned ?? cfg.rate; u.pitch = 1; u.volume = 0.00001;
                     u.onstart = () => {
                         const t = performance.now();
                         state.tStart ??= t;
                         if (slot != null) slots[slot].start = t;
                     };
                     u.onboundary = e => {
+                        // SAPI emits a sentence event before its first word.
+                        if (e.name === 'sentence') return;
                         const t = performance.now();
-                        boundaries.push({ t, charIndex: e.charIndex, charLength: e.charLength, elapsedTime: e.elapsedTime });
+                        boundaries.push({ t, name:e.name, charIndex: e.charIndex, charLength: e.charLength, elapsedTime: e.elapsedTime });
                         state.words = boundaries.length;
                         state.tFirstWord ??= t;
                         state.tLastWord = t;
@@ -235,7 +259,7 @@ function report(trials, rates, longRates) {
         console.log('WORDS S=' + WORDS(S) + ' L=' + WORDS(L) + ' P=' + WORDS(P) + ' Q=' + WORDS(Q) + ' T=' + T_SENTS.length + ' sentences');
         const trial = async cfg => {
             const done = page.evaluate(() => new Promise(resolve => { window.__trialDone = resolve; }));
-            await page.evaluate(c => { window.__trialConfig = c; }, { voiceName: info.name, ...cfg });
+            await page.evaluate(c => { window.__trialConfig = c; }, { voiceName: info.name, explicit: Boolean(VOICE_SUB), ...cfg });
             await page.click('#start');
             return withTimeout(done, 100000).catch(() => null);
         };
@@ -252,6 +276,7 @@ function report(trials, rates, longRates) {
         for (let pair = 0; pair < PAIRS; pair++) {
             const order = RATES.slice().sort(() => Math.random() - 0.5);
             for (const rate of order) await add('S', rate, { text: S, rate }, S);
+            if (SHORT_ONLY) continue;
             // One long passage at 1x is enough; the others take about half a minute each.
             const long = LONG_RATES.slice().sort(() => Math.random() - 0.5);
             if (pair === 0) long.push(1);

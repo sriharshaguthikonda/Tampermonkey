@@ -430,8 +430,44 @@ async function testSavedPageUserParagraphReadableWithDetectionOff() {
         'saved page + detection ON: the user-pattern heuristic still excludes the paragraph');
 }
 
+async function testLocalVoiceRates() {
+    const { dom, reader, document, window } = await loadUserscript('<main></main>');
+    try {
+        window.SpeechSynthesisUtterance = class {};
+        reader.CONFIG.SPEECH_RATE = 5;
+        for (const name of ['Microsoft David - English (United States)', 'Microsoft James - English (Australia)']) {
+            const voice = { name, voiceURI: name, localService: true };
+            reader.currentVoice = voice;
+            reader.CONFIG.VOICE_PREFERENCES.preferredVoice = null;
+            assert.strictEqual(reader.createUtterance('Hello').rate, 1.6);
+            reader.CONFIG.VOICE_PREFERENCES.preferredVoice = name;
+            const utterance = reader.createUtterance('Hello');
+            assert.strictEqual(utterance.voice, voice);
+            assert.strictEqual(utterance.rate, 3);
+            reader.showPlaybackRate(utterance.__requestedRate, utterance.rate, voice);
+            assert.match(document.getElementById('tts-rate-info').textContent, /5× requested.*3× applied.*unmeasured/);
+            assert.ok(reader.lastRateLabel.includes(name.includes('David') ? '3.02×' : '2.96×'));
+            reader.noteFastVoiceFailure({voice,rate:Math.fround(1.6)}, {error:'synthesis-failed'});
+            reader.noteFastVoiceFailure(utterance, {error:'canceled'});
+            assert.strictEqual(reader.createUtterance('Hello').rate, 3);
+            reader.noteFastVoiceFailure(utterance, {error:'synthesis-failed'});
+            assert.strictEqual(reader.createUtterance('Hello').rate, 1.6);
+            assert.strictEqual(reader.currentVoice, voice);
+        }
+        reader.showPlaybackRate(5, null, null, true);
+        assert.match(reader.lastRateLabel, /Server.*rate unknown/);
+        assert.doesNotMatch(reader.lastRateLabel, /limit/);
+        document.getElementById('tts-normal-rate').click();
+        assert.strictEqual(reader.CONFIG.SPEECH_RATE, 1);
+        assert.strictEqual(reader.CONFIG.VOICE_PREFERENCES.rate, 1);
+    } finally {
+        dom.window.close();
+    }
+}
+
 (async () => {
     testInlineDriftwatchMatchesEdgeModule();
+    await testLocalVoiceRates();
     await testComposerAndSendButtonResolve();
     await testExchangeEnumerationOnSeptFixture();
     await testAutoReadPicksLastAssistantMarkdownRoot();
