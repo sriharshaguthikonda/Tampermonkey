@@ -6,6 +6,9 @@ const vm = require('node:vm');
 // Chromium ends an utterance normally, without a start, in a muted tab.
 // The reader must stop on it instead of counting the sentence as spoken.
 const reader = {};
+vm.runInNewContext(fs.readFileSync('edge-extension/modules/70-auto-read.js','utf8'),{
+    window:{__TTSNS:{TTSReader:reader,helpers:{}}}
+});
 vm.runInNewContext(fs.readFileSync('edge-extension/modules/75-queue.js','utf8'),{
     window:{__TTSNS:{TTSReader:reader}},console,performance,setTimeout,clearTimeout,
     SpeechSynthesisUtterance:class { constructor(text) { this.text = text; } }
@@ -96,3 +99,22 @@ handler.call({continuousReadingActive:true,stopTTS(notify){seen.push('stop:'+not
 assert.deepEqual(seen,['stop:false','note:Speech did not start. If this tab is muted, unmute it and play again.']);
 assert.ok(script.includes('if (utterance.__tmxStarted === false) return this.onUtteranceEndedUnstarted(index);'));
 console.log('PASS an utterance that ends without starting stops reading on both platforms and a started one still advances, including shared mode');
+
+// Spoken indices map to the source for both highlighting and coordinated resume.
+reader.CONFIG.TEXT_REPLACEMENTS='CPU => central processor';
+reader.CONFIG.WORD_HIGHLIGHT_ENABLED=true;
+reader.continuousReadingActive=true;
+reader.queuedParagraphs.clear();
+reader.paragraphsList=[{text:'Old. CPU done.',element:{}}];
+reader.queuedStartOffsets.set(0,5);
+reader.coordinated=()=>true;
+reader.channel={allowed:()=>true};
+const marks=[];
+reader.highlightCurrentWord=event=>marks.push(event.charIndex);
+reader.enqueueParagraph(0);
+const changed=queued.at(-1);
+assert.equal(changed.text,'central processor done.');
+for (const index of [0,8,18]) changed.onboundary({name:'word',charIndex:index});
+assert.deepEqual(marks,[0,0,4]);
+assert.equal(reader.channel.wordOffset,9);
+assert.equal(reader.paragraphsList[0].text,'Old. CPU done.');

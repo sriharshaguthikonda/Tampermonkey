@@ -49,8 +49,33 @@ assert.match(r.lastRateLabel,/2.3× applied/);
 assert.doesNotMatch(r.lastRateLabel,/limit/);
 r.showPlaybackRate(5,2,null,true);
 assert.match(r.lastRateLabel,/Server.*2× applied.*2×/);
-r.showPlaybackRate(3,3,{name:'Microsoft Ava Online (Natural) - English (United States)'});
-assert.match(r.lastRateLabel,/unmeasured.*plateaued/);
+const ava = {name:'Microsoft Ava Online (Natural) - English (United States)',voiceURI:'ava',lang:'en-US'};
+const other = {...ava, name:'Microsoft Ava Multilingual Online (Natural)',voiceURI:'other'};
+const namesakes = ['Java','Avalon'].map(name=>({...ava,name,voiceURI:name}));
+assert.equal(r.findAutoPreferredBrowserAvaVoice([...namesakes,other,ava]),ava);
+assert.equal(r.findAutoPreferredBrowserAvaVoice(namesakes),null);
+const desktop = {...ava,name:'Ava Neural - English (United States)',localService:true,voiceURI:'desktop'};
+assert.equal(r.findAutoPreferredBrowserAvaVoice([desktop,ava]),ava);
+r.CONFIG.VOICE_URI='';
+const english = {name:'English',lang:'en-US',voiceURI:'english'};
+r.getAvailableBrowserVoices=()=>[...namesakes.map(v=>({...v,lang:''})),english];
+assert.equal(r.resolvePreferredVoice(),english);
+r.getAvailableBrowserVoices=()=>[other,ava];
+r.CONFIG.VOICE_URI=other.voiceURI;
+assert.equal(r.resolvePreferredVoice(),other);
+for (const speed of [2,3,5]) {
+    r.showPlaybackRate(speed,speed,ava);
+    assert.ok(r.lastRateLabel.includes(speed+'× requested'));
+    assert.match(r.lastRateLabel,/sent to Edge|sent to browser/);
+    assert.match(r.lastRateLabel,/Edge 159.*near 2×/);
+    assert.doesNotMatch(r.lastRateLabel,/× applied/);
+}
+for (const v of [other,{...ava,name:ava.name+' Preview'},{...ava,localService:true}]) {
+    r.showPlaybackRate(3,3,v);
+    assert.doesNotMatch(r.lastRateLabel,/Edge 159|plateaued/);
+}
+r.showPlaybackRate(1,1,ava);
+assert.doesNotMatch(r.lastRateLabel,/plateaued/);
 r.showPlaybackRate(3,3,{name:'Other natural voice'});
 assert.doesNotMatch(r.lastRateLabel,/plateaued/);
 console.log('PASS explicit local 3x limit, cancellation, fault fallback and tab isolation');

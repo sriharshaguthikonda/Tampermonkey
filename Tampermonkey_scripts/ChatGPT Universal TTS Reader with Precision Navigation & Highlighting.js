@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         *** ChatGPT Universal TTS Reader with Precision Navigation & Highlighting (Ignore Content Root)
 // @namespace    http://tampermonkey.net/
-// @version      3.32
+// @version      3.33
 // @description  TTS reader skips designated UI elements under #content-root
 // @author       Your Name (updated by AI)
 // @run-at       document-start
@@ -1452,6 +1452,7 @@
             EMOJI_REGEX: /[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F700}-\u{1F77F}\u{1F780}-\u{1F7FF}\u{1F800}-\u{1F8FF}\u{1F900}-\u{1F9FF}\u{1FA00}-\u{1FA6F}\u{1FA70}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{FE0F}]/ug,
             SPEAKER_EMOJI_REGEX: /^\s*((?:\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?)*))/u,
             VOICE_PREFERENCES: {
+                textReplacements: '',
                 preferredVoice: null,
                 pitch: 1.0,
                 rate: 1.0,
@@ -2998,6 +2999,7 @@
                 this.hasStoredEmojiVoiceMappings = Array.isArray(parsedPreferences?.emojiVoiceMappings);
                 this.CONFIG.VOICE_PREFERENCES = {
                     ...this.CONFIG.VOICE_PREFERENCES,
+                    textReplacements: typeof parsedPreferences?.textReplacements === 'string' ? parsedPreferences.textReplacements : '',
                     preferredVoice: typeof parsedPreferences?.preferredVoice === 'string' && parsedPreferences.preferredVoice.trim()
                         ? parsedPreferences.preferredVoice.trim()
                         : null,
@@ -3115,9 +3117,17 @@
                 null;
         },
 
+        isUsAvaOnline(voice) {
+            return voice?.localService !== true &&
+                voice?.name === 'Microsoft Ava Online (Natural) - English (United States)';
+        },
+
         findAvaVoice() {
-            return this.findVoiceByKeywordCandidates(['ava'], { excludeMultilingual: true }) ||
-                this.findVoiceByKeywordCandidates(['ava']);
+            const matches = this.getAvailableVoices().filter(v =>
+                /\bava(?:neural)?\b/i.test((v.name || '').replace(/_/g, ' ')));
+            const single = matches.filter(v => !/multi[\s_-]*lingual/i.test(v.name));
+            return single.find(v => this.isUsAvaOnline(v))
+                || single.find(v => /^en[-_]US$/i.test(v.lang)) || single[0] || matches[0] || null;
         },
 
         findFemaleVoice() {
@@ -3160,12 +3170,15 @@
             // SpeechSynthesisUtterance.rate is a float. Ignore representation noise at 1.6 or 2.3.
             if (Number.isFinite(applied)) applied = Number(applied.toFixed(3));
             const label = server ? 'Server' : 'Browser';
-            const speed = Number.isFinite(applied) ? applied + '× applied' : 'rate unknown';
+            // Only the US online voice was timed. The utterance rate is an input to Edge.
+            const measuredAva = !server && this.isUsAvaOnline(voice) && applied >= 2;
+            const speed = Number.isFinite(applied)
+                ? applied + (measuredAva ? '× sent to browser' : '× applied') : 'rate unknown';
             let reason = '';
             if (applied < requested && this.fastVoiceFailures?.has(voice?.voiceURI)) reason = ' Reduced after a voice error.';
             else if (Number.isFinite(applied) && applied < requested) reason = applied === 3 ? ' Tested local limit.' : ' Voice stability limit.';
-            else if (/Microsoft Ava Online \(Natural\)/i.test(voice?.name) && requested > 2) {
-                reason = ' Ava Online plateaued near 2× in tests.';
+            else if (measuredAva) {
+                reason = ' In Edge 159 tests, Ava Online plateaued near 2× even at higher settings.';
             }
             if (applied === 3 && this.isFastVoiceEligible(voice)) {
                 const measured = voice.name.startsWith('Microsoft David ') ? '3.02' : '2.96';
@@ -3322,7 +3335,9 @@
         },
 
         createUtterance(text, speakerEmoji = '') {
-            const utterance = new SpeechSynthesisUtterance(text);
+            const speech = this.prepareSpeech(text, this.CONFIG.VOICE_PREFERENCES.textReplacements);
+            const utterance = new SpeechSynthesisUtterance(speech.text);
+            utterance.__sourceIndex = speech.sourceIndex;
             utterance.__requestedRate = this.CONFIG.SPEECH_RATE;
             utterance.pitch = this.CONFIG.VOICE_PREFERENCES.pitch;
             utterance.volume = this.CONFIG.VOICE_PREFERENCES.volume;
@@ -5046,7 +5061,8 @@
             utterance.onstart = () => this.showPlaybackRate(utterance.__requestedRate, utterance.rate, utterance.voice);
 
             if (this.CONFIG.WORD_HIGHLIGHT_ENABLED) {
-                utterance.onboundary = (event) => this.highlightCurrentWord(event);
+                utterance.onboundary = event => this.highlightCurrentWord(utterance.__sourceIndex
+                    ? {name:event.name, charIndex:utterance.__sourceIndex(event.charIndex)} : event);
             }
 
             utterance.onend = () => {
@@ -5114,7 +5130,10 @@
                 this.onUtteranceStart(index, startCharOffset);
             };
             if (this.CONFIG.WORD_HIGHLIGHT_ENABLED) {
-                utterance.onboundary = (event) => this.highlightWordByCharIndex((event.charIndex || 0) + startCharOffset);
+                utterance.onboundary = event => {
+                    const index = event.charIndex || 0;
+                    this.highlightWordByCharIndex((utterance.__sourceIndex?.(index) ?? index) + startCharOffset);
+                };
             }
             utterance.onend = () => {
                 if (utterance.__tmxStarted === false) return this.onUtteranceEndedUnstarted(index);
@@ -5262,8 +5281,50 @@
         // (See refactor_plan.md section B.1 for the canonical section list.)
         // =============================================================================
 
+        // Match the original text once. Browser boundaries use UTF-16 offsets
+        // in the spoken string, but highlighting and resume use the page text.
+        prepareSpeech(text, rawRules) {
+            if (!rawRules || !text) return {text};
+            const rules = [];
+            for (const line of rawRules.split(/\r?\n/)) {
+                const sep = line.indexOf('=>');
+                if (sep < 0) continue;
+                const from = line.slice(0, sep).trim();
+                const to = line.slice(sep + 2).trim();
+                if (from && to && text.includes(from)) rules.push({from, to});
+            }
+            if (!rules.length) return {text};
+
+            let cursor = 0;
+            const spans = [];
+            const parts = [];
+            let delta = 0;
+            for (let i = 0; i < text.length; i++) {
+                const rule = rules.find(rule => text.startsWith(rule.from, i));
+                if (!rule) continue;
+                parts.push(text.slice(cursor, i), rule.to);
+                const start = i + delta;
+                spans.push({start, end: start + rule.to.length, source: i});
+                delta += rule.to.length - rule.from.length;
+                cursor = i + rule.from.length;
+                i = cursor - 1;
+            }
+            parts.push(text.slice(cursor));
+            return {
+                text: parts.join(''),
+                sourceIndex(index) {
+                    for (const span of spans) {
+                        if (index < span.start) return index - span.start + span.source;
+                        if (index < span.end) return span.source;
+                    }
+                    return index - delta;
+                }
+            };
+        },
+
         serverAudioKey(text, index) {
             return JSON.stringify([this.serverEpoch, index, text, this.CONFIG.SERVER_VOICE_URL,
+                this.CONFIG.VOICE_PREFERENCES?.textReplacements,
                 this.currentVoice?.voiceURI, this.CONFIG.VOICE_PREFERENCES?.preferredVoice, this.CONFIG.SPEECH_RATE]);
         },
 
@@ -5292,7 +5353,7 @@
             const url = new URL(endpoint);
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), 12000);
-            url.searchParams.set('text', text);
+            url.searchParams.set('text', this.prepareSpeech(text, this.CONFIG.VOICE_PREFERENCES?.textReplacements).text);
             url.searchParams.set('index', index);
             const promise = fetch(url, {signal:controller.signal}).then(async response => {
                 if (!response.ok) throw new Error('Server speech unavailable');
@@ -6213,13 +6274,15 @@
                 
                 <label for="tts-speed" style="display:block; margin-bottom:4px;">Requested speed: <span id="speed-value">${this.CONFIG.SPEECH_RATE.toFixed(1)}</span>x</label>
                 <input type="range" id="tts-speed" min="0.5" max="5" step="0.1" value="${this.CONFIG.SPEECH_RATE}" style="width:100%;">
-                <details style="font-size:12px;margin-bottom:6px">
-                    <summary style="cursor:pointer">Last playback rate</summary>
+                <div style="font-size:12px;margin-bottom:6px">
+                    <strong>Last playback rate</strong>
                     <div id="tts-rate-info">No playback yet.</div>
                     <button type="button" id="tts-normal-rate">Use 1× speed</button>
-                </details>
+                </div>
                 <div style="border-top: 1px solid rgba(255,255,255,0.2); margin-top: 6px; padding-top: 6px;">
                 
+                <label for="tts-replacements">Replace text before reading (one rule per line, case-sensitive)</label>
+                <textarea id="tts-replacements" rows="2" style="width:100%;box-sizing:border-box" placeholder="CPU => central processor"></textarea>
                 <label for="tts-voice-select" style="display:block; margin-bottom:4px;">Voice:</label>
                 <select id="tts-voice-select" style="width:100%; margin-bottom:6px; background: rgba(0,0,0,0.8); color: #fff; border: none; padding: 2px;">
                     <option value="">Default</option>
@@ -6272,8 +6335,8 @@
                     <label for="tts-arrow-jump-segments" style="flex:1; min-width:0;">Arrow jump segments</label>
                     <input type="number" id="tts-arrow-jump-segments" min="1" step="1" value="${this.CONFIG.NAV_ARROW_JUMP_SEGMENTS}" style="width:86px; padding:2px; background: rgba(0,0,0,0.8); color:#fff; border:1px solid rgba(255,255,255,0.25); border-radius:3px;">
                 </div>
-                <details style="margin-top:6px;">
-                    <summary style="cursor:pointer;">Shortcuts</summary>
+                <div style="margin-top:6px;">
+                    <strong>Shortcuts</strong>
                     <div style="display:grid; grid-template-columns: 1fr 86px; gap:4px 6px; margin-top:6px; align-items:center;">
                         <label for="tts-hotkey-activate">Shift + start</label><input id="tts-hotkey-activate" value="${this.CONFIG.HOTKEYS.ACTIVATE}" style="min-width:0; padding:2px;">
                         <label for="tts-hotkey-pause">Ctrl+Shift pause</label><input id="tts-hotkey-pause" value="${this.CONFIG.HOTKEYS.PAUSE_RESUME}" style="min-width:0; padding:2px;">
@@ -6289,7 +6352,7 @@
                         <label for="tts-hotkey-loop">Loop toggle</label><input id="tts-hotkey-loop" value="${this.CONFIG.HOTKEYS.LOOP_TOGGLE}" style="min-width:0; padding:2px;">
                         <label for="tts-hotkey-autoscroll">Auto-scroll toggle</label><input id="tts-hotkey-autoscroll" value="${this.CONFIG.HOTKEYS.AUTOSCROLL_TOGGLE}" style="min-width:0; padding:2px;">
                     </div>
-                </details>
+                </div>
                 <div style="display:flex; gap:6px; margin-top:6px;">
                     <button id="tts-copy-transcript-btn" type="button" class="tts-copy-action">Copy transcript</button>
                     <button id="tts-copy-selection-btn" type="button" class="tts-copy-action">Copy selection</button>
@@ -6334,6 +6397,14 @@
             speedInput.addEventListener('mousedown', e => e.stopPropagation());
             
             // Voice selection and presets
+            const replacements = document.getElementById('tts-replacements');
+            replacements.value = this.CONFIG.VOICE_PREFERENCES.textReplacements;
+            replacements.addEventListener('input', () => {
+                this.CONFIG.VOICE_PREFERENCES.textReplacements = replacements.value;
+                this.saveVoicePreferences();
+            });
+            replacements.addEventListener('mousedown', e => e.stopPropagation());
+
             const voiceSelect = document.getElementById('tts-voice-select');
             voiceSelect.addEventListener('change', e => {
                 this.setVoice(e.target.value);

@@ -32,10 +32,21 @@ function prepare() {
         fs.writeFileSync(path.join(root,f),source);
     }
     fs.cpSync(path.join(__dirname,'../edge-extension'),path.join(root,'edge-extension'),{recursive:true});
+    // Explicit extra site in this test build only. The page is always intercepted.
+    const manifestFile = path.join(root,'edge-extension/manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestFile,'utf8'));
+    manifest.host_permissions.push('https://reader.example/*');
+    for (const script of manifest.content_scripts) script.matches.push('https://reader.example/*');
+    fs.writeFileSync(manifestFile,JSON.stringify(manifest));
     const worker = path.join(root,'edge-extension/coordinator.js');
     // Fault injection is confined to the disposable build. The production
     // service worker has no test message or externally callable control.
-    const source=fs.readFileSync(worker,'utf8').replace(base,name);
+    const source=fs.readFileSync(worker,'utf8').replace(base,name) + `
+        const testWorkerId = crypto.randomUUID();
+        chrome.runtime.onMessage.addListener((message, sender, reply) => {
+            if (message.action === 'testWorkerId') reply(testWorkerId);
+        });
+    `;
     const hook="if (m.op === 'grant' && globalThis.dropOneGrant) { globalThis.dropOneGrant=false; return lost('Test disconnect'); }";
     assert.ok(source.includes("if (bridge !== native) return;"));
     fs.writeFileSync(worker,source.replace("if (m.op === 'duplicate')",hook+"\n        if (m.op === 'duplicate')"));
@@ -399,12 +410,10 @@ async function overlayModes(a) {
     const speed=panel.locator('#tts-speed');
     const previous=await speed.inputValue();
     await speed.fill('3');
-    const summary=panel.locator('summary').filter({hasText:'Last playback rate'});
-    await summary.click();
+    assert.equal(await panel.locator('details').count(),0);
     await panel.getByRole('button',{name:'Use 1× speed'}).click();
     assert.equal(await speed.inputValue(),'1');
     assert.equal(await panel.locator('#speed-value').textContent(),'1.0');
-    await summary.click();
     await speed.fill(previous);
     const rate=await speed.inputValue();
     await mode('Auto-collapse').click();
@@ -738,7 +747,11 @@ async function completion(a,b) {
     console.log('PASS synthetic ChatGPT detection with Auto-read off, history suppression, reload binding and dismiss');
 }
 async function serviceWorkerRestart(a,b) {
-    const source=await fixture(a,'Restart');
+    // A stopped worker can leave Playwright with a permanently stale handle.
+    // Run the tab probes from the surviving extension page and compare a
+    // per-global ID from the disposable worker across the real CDP stop.
+    const source=await fixture({...a,worker:a.ui},'Restart');
+    const identity=()=>a.ui.evaluate(()=>chrome.runtime.sendMessage({action:'testWorkerId'}));
     const session=await a.context.newCDPSession(a.ui);
     const url=a.worker.url();
     let version;
@@ -751,13 +764,14 @@ async function serviceWorkerRestart(a,b) {
     await source.until(s=>s.speaking);
     for (let n=0;n<25 && !version;n++) await delay(100);
     assert.ok(version,'Expected the test extension worker');
-    // Playwright reuses its MV3 Worker handle. A new JS global, not a
-    // second serviceworker event, establishes a real restart.
-    await a.worker.evaluate(()=>{globalThis.beforeRestart=true;});
+    const before = await identity();
+    assert.match(before,/^[a-f0-9-]{36}$/);
     await session.send('ServiceWorker.stopWorker',{versionId:version});
     const entry=b.ui.locator('#ttsp li').filter({hasText:'Fixture Restart'});
     await entry.getByText('Resume',{exact:true}).waitFor({timeout:15000});
-    assert.equal(await a.worker.evaluate(()=>globalThis.beforeRestart),undefined);
+    const after = await identity();
+    assert.match(after,/^[a-f0-9-]{36}$/);
+    assert.notEqual(after,before);
     await session.detach();
     await source.until(s=>s.health==='online' && !s.speaking);
     await entry.getByText('Resume',{exact:true}).click();
@@ -767,7 +781,7 @@ async function serviceWorkerRestart(a,b) {
     console.log('PASS Edge MV3 worker termination, owner cancellation, reconnect and manual resume');
 }
 async function verifyDiagnostics(a, profile) {
-    await a.ui.getByText('Playback diagnostics',{exact:true}).click();
+    await a.ui.getByText('Playback diagnostics',{exact:true}).waitFor();
     const download = async () => {
         const next=a.ui.waitForEvent('download');
         await a.ui.getByText('Download events',{exact:true}).click();
@@ -906,6 +920,45 @@ async function popupRecovery(a) {
     console.log('PASS active tab popup reports Auto-read off, waiting for text and explicit failed sentence retry');
 }
 
+async function otherWebsite({context,worker,ui}) {
+    const page = await context.newPage();
+    const url = 'https://reader.example/demo';
+    await page.route('**/*', route => route.request().url() === url
+        ? route.fulfill({contentType:'text/html', body:'<main><p>Reading on an enabled website.</p></main>'})
+        : route.abort());
+    try {
+        await ui.selectOption('#settingsProfile','other');
+        await ui.waitForFunction(()=>document.getElementById('saveBtn').textContent==='Saved');
+        assert.equal(await ui.locator('#globalPasteEnabled').isChecked(),false);
+        await ui.fill('#textReplacements','CPU => central processor');
+        await ui.waitForFunction(()=>document.getElementById('saveBtn').textContent==='Saved');
+        await page.goto(url);
+        await page.locator('#tts-control-panel').waitFor({state:'attached'});
+        const inspect = () => worker.evaluate(async url => {
+            const [tab] = await chrome.tabs.query({url});
+            const [frame] = await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>{
+                const r = window.__TTSNS.TTSReader;
+                return [r.settingsProfile,r.isChatGPTPage,r.CONFIG.GLOBAL_PASTE_ENABLED,r.channel?.health,
+                    r.prepareSpeech('CPU test',r.CONFIG.TEXT_REPLACEMENTS).text];
+            }});
+            return frame.result;
+        },url);
+        for (let i=0;i<45 && (await inspect())[3]!=='online';++i) await delay(100);
+        assert.deepEqual(await inspect(),['other',false,false,'online','central processor test']);
+        await ui.selectOption('#settingsProfile','local');
+        await ui.waitForFunction(()=>document.getElementById('saveBtn').textContent==='Saved');
+        assert.equal(await ui.inputValue('#textReplacements'),'');
+        await ui.selectOption('#settingsProfile','other');
+        await ui.waitForFunction(()=>document.getElementById('saveBtn').textContent==='Saved');
+        assert.equal(await ui.inputValue('#textReplacements'),'CPU => central processor');
+        console.log('PASS extra manifest site connects with isolated manual reading defaults');
+    } finally {
+        await page.close();
+        await ui.selectOption('#settingsProfile','chatgpt');
+        await ui.waitForFunction(()=>document.getElementById('saveBtn').textContent==='Saved');
+    }
+}
+
 async function optionsNavigation(a) {
     const {ui,context,worker} = a;
     const viewport = ui.viewportSize();
@@ -979,7 +1032,11 @@ async function optionsNavigation(a) {
     await search.fill('not-a-setting-zz');
     await ui.locator('#noResults button').click();
     assert(await search.evaluate(el => el === document.activeElement));
-    assert.equal(await ui.locator('#ttsp-alert').isVisible(),false);
+    assert.equal(await ui.locator('details').count(),0);
+    assert.equal(await ui.locator('#ttsp-alert').isVisible(),true);
+    await ui.locator('#speechRate').focus();
+    await ui.keyboard.press('Control+f');
+    assert(await search.evaluate(el => el === document.activeElement));
     await search.fill('speed');
     await search.press('Escape');
     assert.equal(await search.inputValue(),'');
@@ -1122,6 +1179,7 @@ async function main() {
     if (process.env.TTS_WORKER_TEST==='only') return serviceWorkerRestart(a,b);
     if (!process.env.TTS_OVERLAY_ONLY && !process.env.TTS_STREAM_ONLY) {
         await popupRecovery(a);
+        await otherWebsite(a);
         await optionsNavigation(a);
         assert.deepEqual(errors,[]);
         if (process.env.TTS_OPTIONS_ONLY) return;
@@ -1201,7 +1259,7 @@ async function main() {
     await b.ui.locator('#ttsp').getByText('Stop',{exact:true}).click();
     await x.until(s=>!s.speaking);
     console.log('PASS Web Audio source closed before replacement browser speech');
-    await a.ui.getByText('Playback & notifications',{exact:true}).click();
+    await a.ui.getByText('Playback & notifications',{exact:true}).waitFor();
     await verifyDiagnostics(a,(await x.run()).profile);
     await a.ui.locator('#ttsp-mode').selectOption('queue');
     await a.ui.locator('#ttsp-alert').selectOption('preview');

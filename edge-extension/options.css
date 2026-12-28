@@ -253,7 +253,7 @@ body {
 html { scroll-padding-top: var(--header-offset, 100px); }
 button, select, input, textarea { font: inherit; accent-color: var(--opt-primary); }
 input, select, textarea, .range-row, .field > *, main, .profile { min-width: 0; max-width: 100%; }
-button, select, summary, label[for], input[type="checkbox"] { cursor: pointer; }
+button, select, label[for], input[type="checkbox"] { cursor: pointer; }
 button { color: inherit; border: none; background: none; }
 :focus-visible { outline: 2px solid var(--opt-primary); outline-offset: 3px; }
 .page-header {
@@ -359,7 +359,7 @@ input[type=checkbox] { flex: none; width: 16px; height: 16px; margin: 2px 0; }
 #ttsp code { white-space: pre-wrap; }
 #sharedPanel #ttsp .ttsp-dim { opacity: 1; color: var(--opt-muted); }
 .more, .transfer { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--opt-card-border); }
-summary { color: var(--opt-pill-text); font-weight: 600; padding: 8px 0; }
+.more > h3 { margin: 0; font-size: inherit; color: var(--opt-pill-text); font-weight: 600; padding: 8px 0; }
 .transfer h3, .transfer p { margin: 0; }
 .actions { flex-wrap: wrap; }
 .position-demo { color: var(--opt-muted); font-size: 13px; justify-content: flex-start; }

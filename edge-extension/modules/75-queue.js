@@ -51,7 +51,8 @@
             const speakerEmoji = queuedSpeech.speakerEmoji || para.speakerEmoji;
             if (!utteranceText || !utteranceText.trim()) return;
 
-            const utterance = new SpeechSynthesisUtterance(utteranceText);
+            const speech = this.prepareSpeech(utteranceText, this.CONFIG.TEXT_REPLACEMENTS);
+            const utterance = new SpeechSynthesisUtterance(speech.text);
             const forceBrowserVoiceRouting = this.shouldUseEmojiVoiceRoutingForParagraph(para);
             const preferredVoice = this.resolvePreferredVoice(speakerEmoji, { forceBrowser: forceBrowserVoiceRouting });
             if (preferredVoice) utterance.voice = preferredVoice;
@@ -69,8 +70,9 @@
             if (this.CONFIG.WORD_HIGHLIGHT_ENABLED || this.coordinated?.()) {
                 utterance.onboundary = (event) => {
                     if (this.isStaleUtterance(utterance)) return;
-                    if (this.coordinated?.()) this.channel.wordOffset = startOffset + event.charIndex;
-                    if (this.CONFIG.WORD_HIGHLIGHT_ENABLED) this.highlightCurrentWord(event);
+                    const charIndex = speech.sourceIndex?.(event.charIndex) ?? event.charIndex;
+                    if (this.coordinated?.()) this.channel.wordOffset = startOffset + charIndex;
+                    if (this.CONFIG.WORD_HIGHLIGHT_ENABLED) this.highlightCurrentWord({name:event.name, charIndex});
                 };
             }
             utterance.onend = () => this.onUtteranceEnd(index, utterance);

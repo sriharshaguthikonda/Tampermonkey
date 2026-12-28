@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = fs.readFileSync('Tampermonkey_scripts/ChatGPT Universal TTS Reader with Precision Navigation & Highlighting.js','utf8');
-const start = source.indexOf('        serverAudioKey(text, index) {');
+const start = source.indexOf('        prepareSpeech(text, rawRules) {');
 const end = source.indexOf('        isPlaybackSessionActive()', start);
 const rateStart = source.indexOf('        showPlaybackRate(');
 const rateEnd = source.indexOf('        isFastVoiceEligible(', rateStart);
@@ -106,5 +106,11 @@ async function cache() {
 (async()=>{
     for(const mode of ['http','reject','error']) await recovery(mode);
     await cache();
+    const {r,calls}=fixture();
+    r.CONFIG.VOICE_PREFERENCES={textReplacements:'CPU => processor'};
+    await r.fetchServerAudio('CPU',0);
+    r.CONFIG.VOICE_PREFERENCES.textReplacements='';
+    await r.fetchServerAudio('CPU',0);
+    assert.deepEqual(calls.map(c=>c.text),['processor','CPU']);
     console.log('PASS userscript server stops, retries, pause, stale callbacks and cache identity');
 })();

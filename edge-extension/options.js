@@ -4,6 +4,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const PROFILE_CHATGPT = 'chatgpt';
     const PROFILE_LOCAL = 'local';
     const PROFILE_FILE = 'file';
+    const PROFILE_OTHER = 'other';
 
     const BASE_DEFAULT_SETTINGS = {
         speechRate: 5,
@@ -23,6 +24,7 @@ document.addEventListener('DOMContentLoaded', () => {
         serverRemoveCitationMarkers: true,
         serverRemoveMarkdownMarkers: true,
         serverCustomRemovalMode: 'exact',
+        textReplacements: '',
         serverCustomExactRemovals: '',
         serverCustomRegexRemovals: '',
         autoRead: false,
@@ -110,6 +112,11 @@ document.addEventListener('DOMContentLoaded', () => {
             promptHistoryNavEnabled: false
         }
     };
+    // Only applies to sites already enabled in this build.
+    PROFILE_DEFAULT_SETTINGS[PROFILE_OTHER] = {
+        ...PROFILE_DEFAULT_SETTINGS[PROFILE_LOCAL],
+        promptHistoryNavEnabled: false, enterToSendEnabled: false, doubleClickEditEnabled: false
+    };
 
     const elements = {
         settingsProfile: document.getElementById('settingsProfile'),
@@ -135,6 +142,7 @@ document.addEventListener('DOMContentLoaded', () => {
         serverRemoveCitationMarkers: document.getElementById('serverRemoveCitationMarkers'),
         serverRemoveMarkdownMarkers: document.getElementById('serverRemoveMarkdownMarkers'),
         serverCustomRemovalMode: document.getElementById('serverCustomRemovalMode'),
+        textReplacements: document.getElementById('textReplacements'),
         serverCustomExactRemovals: document.getElementById('serverCustomExactRemovals'),
         serverCustomRegexRemovals: document.getElementById('serverCustomRegexRemovals'),
         autoRead: document.getElementById('autoRead'),
@@ -288,6 +296,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function normalizeProfile(profile) {
         if (profile === PROFILE_LOCAL) return PROFILE_LOCAL;
         if (profile === PROFILE_FILE) return PROFILE_FILE;
+        if (profile === PROFILE_OTHER) return PROFILE_OTHER;
         return PROFILE_CHATGPT;
     }
 
@@ -548,6 +557,7 @@ document.addEventListener('DOMContentLoaded', () => {
         updateVolumeBoostValue(Number(merged.volumeBoostLevel));
         elements.serverQuotePolicy.value = normalizeQuotePolicy(merged.serverQuotePolicy);
         elements.serverCustomRemovalMode.value = normalizeRemovalMode(merged.serverCustomRemovalMode);
+        elements.textReplacements.value = typeof merged.textReplacements === 'string' ? merged.textReplacements : '';
         elements.serverCustomExactRemovals.value = typeof merged.serverCustomExactRemovals === 'string'
             ? merged.serverCustomExactRemovals
             : '';
@@ -587,6 +597,7 @@ document.addEventListener('DOMContentLoaded', () => {
         settings.hiddenTabPolicy = String(elements.hiddenTabPolicy.value || defaults.hiddenTabPolicy || 'delay');
         settings.serverQuotePolicy = normalizeQuotePolicy(elements.serverQuotePolicy.value || defaults.serverQuotePolicy);
         settings.serverCustomRemovalMode = normalizeRemovalMode(elements.serverCustomRemovalMode.value || defaults.serverCustomRemovalMode);
+        settings.textReplacements = normalizeMultilineValue(elements.textReplacements.value);
         settings.serverCustomExactRemovals = normalizeMultilineValue(elements.serverCustomExactRemovals.value);
         settings.serverCustomRegexRemovals = normalizeMultilineValue(elements.serverCustomRegexRemovals.value);
         settings.autoReadStartSkipUnit = normalizeSkipUnit(elements.autoReadStartSkipUnit.value || defaults.autoReadStartSkipUnit);
@@ -942,7 +953,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 throw new Error('Invalid settings file');
             }
             const patches = {};
-            for (const profile of [PROFILE_CHATGPT, PROFILE_LOCAL, PROFILE_FILE]) {
+            for (const profile of [PROFILE_CHATGPT, PROFILE_LOCAL, PROFILE_FILE, PROFILE_OTHER]) {
                 if (!Object.hasOwn(imported.settingsByProfile, profile)) continue;
                 if (drafts.has(profile)) return flashSaved('Retry pending saves before importing');
                 patches[profile] = filterImportedProfile(imported.settingsByProfile[profile]);
@@ -1001,6 +1012,7 @@ document.addEventListener('DOMContentLoaded', () => {
     elements.serverCustomRemovalMode.addEventListener('change', () => {
         scheduleSave();
     });
+    elements.textReplacements.addEventListener('input', () => scheduleSave());
     elements.serverCustomExactRemovals.addEventListener('input', () => {
         scheduleSave();
     });
@@ -1091,8 +1103,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const links = [...document.querySelectorAll('#toc a')];
         const sections = links.map(link => {
             const card = document.getElementById(link.hash.slice(1));
-            const rows = [...card.querySelectorAll('.field, label.ttsp-row, #ttsp details')]
-                .filter(row => row.tagName !== 'DETAILS' || !row.querySelector('label'));
+            const rows = [...card.querySelectorAll('.field, label.ttsp-row, .ttsp-info')];
             const option = new Option(link.textContent, link.hash);
             jump.add(option);
             return {card, link, rows, option};
@@ -1135,46 +1146,32 @@ document.addEventListener('DOMContentLoaded', () => {
             link.addEventListener('click', event => {
                 if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
                 event.preventDefault();
+                measure();
                 card.querySelector('h2').focus({preventScroll:true});
                 card.scrollIntoView({block:'start', behavior:reduce() ? 'instant' : 'smooth'});
             });
         }
         jump.addEventListener('change', () => sections.find(item => item.link.hash === jump.value)?.link.click());
-        let disclosure;
         const normalize = value => value.toLowerCase().replace(/[-_]/g, ' ');
         function filter() {
             const terms = normalize(search.value).trim().split(/\s+/).filter(Boolean);
             const searching = terms.length > 0;
-            if (searching && !disclosure) {
-                disclosure = new Map([...document.querySelectorAll('main details')].map(d => [d, d.open]));
-            }
             let matches = 0;
             for (const {card, link, rows, option} of sections) {
                 const context = card.querySelector('h2').textContent + ' ' +
                     (card.querySelector(':scope > .note')?.textContent || '');
                 for (const row of rows) {
-                    const group = row.closest('details')?.querySelector('summary')?.textContent || '';
-                    if (row.tagName === 'DETAILS' && searching) row.open = false;
+                    const group = row.closest('.more');
                     // Index labels and choices, never editable text or the live reading list.
-                    const text = normalize([context, group, row.dataset.aliases, row.closest('details')?.dataset.aliases, row.textContent,
+                    const text = normalize([context, group?.querySelector('h3')?.textContent, row.dataset.aliases, group?.dataset.aliases, row.textContent,
                         row.querySelector('input, select, textarea')?.id].join(' '));
                     row.hidden = !terms.every(term => text.includes(term));
-                    if (!row.hidden) {
-                        ++matches;
-                        if (searching && row.tagName === 'DETAILS') row.open = true;
-                    }
+                    if (!row.hidden) ++matches;
                 }
-                for (const details of card.querySelectorAll('details')) {
-                    if (!details.querySelector('label')) continue;
-                    const hasMatch = rows.some(row => !row.hidden && details.contains(row));
-                    details.hidden = searching && !hasMatch;
-                    if (searching && hasMatch) details.open = true;
+                for (const group of card.querySelectorAll('.more')) {
+                    group.hidden = searching && !rows.some(row => !row.hidden && group.contains(row));
                 }
                 card.hidden = link.hidden = option.hidden = searching && rows.every(row => row.hidden);
-            }
-            if (!searching && disclosure) {
-                disclosure.forEach((open, details) => { details.open = open; });
-                disclosure = null;
             }
             jump.hidden = searching && !matches;
             clear.hidden = !searching;
@@ -1188,6 +1185,13 @@ document.addEventListener('DOMContentLoaded', () => {
             filter();
             search.focus();
         }
+        document.addEventListener('keydown', event => {
+            if ((!event.ctrlKey && !event.metaKey) || event.shiftKey || event.altKey ||
+                event.isComposing || event.key.toLowerCase() !== 'f') return;
+            event.preventDefault();
+            search.focus();
+            search.select();
+        }, true);
         search.addEventListener('input', filter);
         search.addEventListener('keydown', e => {
             if (e.key === 'Escape' && search.value) {

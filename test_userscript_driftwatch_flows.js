@@ -433,7 +433,7 @@ async function testSavedPageUserParagraphReadableWithDetectionOff() {
 async function testLocalVoiceRates() {
     const { dom, reader, document, window } = await loadUserscript('<main></main>');
     try {
-        window.SpeechSynthesisUtterance = class {};
+        window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
         reader.CONFIG.SPEECH_RATE = 5;
         for (const name of ['Microsoft David - English (United States)', 'Microsoft James - English (Australia)']) {
             const voice = { name, voiceURI: name, localService: true, lang:'en-US' };
@@ -458,6 +458,29 @@ async function testLocalVoiceRates() {
             assert.strictEqual(reader.createUtterance('Hello').rate, 1.6);
             assert.strictEqual(reader.currentVoice, voice);
         }
+        const ava = { name:'Microsoft Ava Online (Natural) - English (United States)', voiceURI:'ava', lang:'en-US' };
+        const multilingual = {...ava, name:'Microsoft Ava Multilingual Online (Natural)', voiceURI:'multi'};
+        reader.voices = ['Java','Avalon'].map(name=>({...ava,name,voiceURI:name}));
+        assert.strictEqual(reader.findAvaVoice(), null);
+        reader.voices.push(multilingual, {...ava,name:'Microsoft Ava Desktop',localService:true}, ava);
+        assert.strictEqual(reader.findAvaVoice(), ava);
+        reader.setVoice(multilingual.name);
+        assert.strictEqual(reader.createUtterance('Hello').voice, multilingual);
+        reader.setVoice(ava.name);
+        const fastAva = reader.createUtterance('Hello');
+        assert.strictEqual(fastAva.voice, ava);
+        assert.strictEqual(fastAva.rate, 5);
+        reader.CONFIG.VOICE_PREFERENCES.textReplacements = 'CPU => central processor\ncentral => wrong';
+        const rewritten = reader.createUtterance('CPU test');
+        assert.equal(rewritten.text,'central processor test');
+        assert.equal(rewritten.__sourceIndex(8),0);
+        assert.equal(rewritten.__sourceIndex(18),4);
+        reader.CONFIG.VOICE_PREFERENCES.textReplacements = '';
+        reader.showPlaybackRate(fastAva.__requestedRate, fastAva.rate, fastAva.voice);
+        assert.match(document.getElementById('tts-rate-info').textContent, /5× requested.*sent to browser.*Edge 159.*near 2×/);
+        assert.doesNotMatch(reader.lastRateLabel, /5× applied/);
+        reader.showPlaybackRate(3, 3, multilingual);
+        assert.doesNotMatch(reader.lastRateLabel, /Edge 159|plateaued/);
         reader.showPlaybackRate(5, null, null, true);
         assert.match(reader.lastRateLabel, /Server.*rate unknown/);
         assert.doesNotMatch(reader.lastRateLabel, /limit/);

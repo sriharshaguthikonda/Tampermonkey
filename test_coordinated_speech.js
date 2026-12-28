@@ -210,3 +210,32 @@ function setup() {
     assert.equal(c.health,'Disconnected');
     console.log('PASS coordinated speech, completion, privacy, delayed stop and stale server audio');
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+// Match explicit reader sites only, regardless of unrelated host permissions.
+{
+    const code = require('node:fs').readFileSync('edge-extension/coordinator.js','utf8');
+    const manifest = require('./edge-extension/manifest.json');
+    const config = JSON.parse(JSON.stringify(manifest));
+    config.content_scripts.push({matches:['https://reader.example/*','https://*.other.example/*'],js:['modules/16-coordination.js']});
+    config.host_permissions.push('https://unrelated.example/*');
+    let connect;
+    const runtime = {id:'reader',getManifest:()=>config,onConnect:{addListener:listener=>{connect=listener;}}};
+    require('node:vm').runInNewContext(
+        code.slice(code.indexOf('function isReaderPage('),code.indexOf('chrome.commands?.onCommand')),
+        {URL,chrome:{runtime},initialized:{then(){}}});
+    function accepts(url,frameId=0,id='reader') {
+        let registered=false;
+        connect({name:'tts-reader',sender:{url,frameId,id,tab:{id:8}},
+            onDisconnect:{addListener(){}},onMessage:{addListener(){registered=true;}}});
+        return registered;
+    }
+    assert.equal(accepts('https://reader.example/',1),false);
+    assert.equal(accepts('https://reader.example/',0,'other'),false);
+    for (const url of ['https://reader.example/foo','https://chatgpt.com/','file:///C:/sample.txt','http://localhost:3000/']) {
+        assert.equal(accepts(url),true,url);
+    }
+    for (const url of ['https://reader.example.invalid/', 'https://reader.example@invalid.example/',
+        'https://unrelated.example/', 'http://reader.example/', 'https://sub.other.example/', 'data:,', 'file://remote/share']) {
+        assert.equal(accepts(url),false,url);
+    }
+}

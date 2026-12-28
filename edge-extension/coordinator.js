@@ -131,13 +131,25 @@ chrome.runtime.onMessage.addListener((request, sender, reply) => {
     return true;
 });
 
+// Content scripts on explicitly configured sites need the same coordinator
+// as built-in pages. Never turn broad host permissions into reader access.
+function isReaderPage(href) {
+    let url;
+    try { url = new URL(href); } catch { return false; }
+    const manifest = chrome.runtime.getManifest();
+    const pattern = url.protocol === 'file:' && !url.hostname ? 'file:///*'
+        : /^https?:$/.test(url.protocol) ? url.protocol + '//' + url.hostname + '/*' : null;
+    return !!pattern && manifest.content_scripts.some(script =>
+        script.js?.includes('modules/16-coordination.js') && script.matches.includes(pattern));
+}
+
 chrome.runtime.onConnect.addListener(port => {
     const from = port.sender;
     if (from?.id !== chrome.runtime.id) return;
     const panel = port.name === 'tts-panel' && ['options.html','popup.html'].some(p=>from.url?.split('#')[0] === chrome.runtime.getURL(p));
     const tab = from.tab?.id;
     if (!panel && (port.name !== 'tts-reader' || !Number.isInteger(tab) || from.frameId !== 0 ||
-        !/^(https:\/\/(chatgpt\.com|chat\.openai\.com)\/|https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/|file:\/\/\/)/.test(from.url))) return;
+        !isReaderPage(from.url))) return;
     let page, closed = false;
     port.onDisconnect.addListener(() => {
         closed = true;

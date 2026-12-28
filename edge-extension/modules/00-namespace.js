@@ -7,6 +7,7 @@
     const PROFILE_CHATGPT = 'chatgpt';
     const PROFILE_LOCAL = 'local';
     const PROFILE_FILE = 'file';
+    const PROFILE_OTHER = 'other';
 
     const BASE_DEFAULT_SETTINGS = {
         speechRate: 5,
@@ -25,6 +26,7 @@
         serverRemoveCitationMarkers: true,
         serverRemoveMarkdownMarkers: true,
         serverCustomRemovalMode: 'exact',
+        textReplacements: '',
         serverCustomExactRemovals: '',
         serverCustomRegexRemovals: '',
         serverBaseUrl: 'http://127.0.0.1:7860',
@@ -103,6 +105,11 @@
             promptHistoryNavEnabled: false
         }
     };
+    // Only applies to sites already enabled in this build.
+    PROFILE_DEFAULT_SETTINGS[PROFILE_OTHER] = {
+        ...PROFILE_DEFAULT_SETTINGS[PROFILE_LOCAL],
+        promptHistoryNavEnabled: false, enterToSendEnabled: false, doubleClickEditEnabled: false
+    };
 
     function getProfileFromUrl(urlLike) {
         try {
@@ -111,6 +118,7 @@
             const host = (url.hostname || '').toLowerCase();
             if (host === 'chatgpt.com' || host === 'chat.openai.com') return PROFILE_CHATGPT;
             if (host === 'localhost' || host === '127.0.0.1') return PROFILE_LOCAL;
+            if (url.protocol === 'https:' || url.protocol === 'http:') return PROFILE_OTHER;
         } catch (_error) {
             // Fall back to chatgpt defaults when URL parsing fails.
         }
@@ -310,6 +318,7 @@
             SERVER_REMOVE_CITATION_MARKERS: true,
             SERVER_REMOVE_MARKDOWN_MARKERS: true,
             SERVER_CUSTOM_REMOVAL_MODE: 'exact',
+            TEXT_REPLACEMENTS: '',
             SERVER_CUSTOM_EXACT_REMOVALS: '',
             SERVER_CUSTOM_REGEX_REMOVALS: '',
             SERVER_BASE_URL: 'http://127.0.0.1:7860',
@@ -371,6 +380,7 @@
             PROFILE_CHATGPT,
             PROFILE_LOCAL,
             PROFILE_FILE,
+            PROFILE_OTHER,
             BASE_DEFAULT_SETTINGS,
             PROFILE_DEFAULT_SETTINGS,
         },

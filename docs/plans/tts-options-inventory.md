@@ -1,6 +1,6 @@
 # Options control inventory
 
-The baseline before #32 is 8de2fae. All 84 existing HTML IDs remain unique. The 13 keyboard bindings keep their original actions. Run `node test_options_settings_transfer.js` to compare the IDs and defaults below against the actual settings document.
+The baseline before #32 is 8de2fae. The original 84 settings and the new text replacement field each have a unique ID. Other websites inherits the Local defaults with prompt history, Enter to send and double-click editing off. It applies only where this build already has a reader content script. The 13 keyboard bindings keep their original actions. Run `node test_options_settings_transfer.js` to compare the IDs and defaults below against the actual settings document.
 
 ## Site profiles
 
@@ -23,6 +23,7 @@ Each setting uses `settingsByProfile[site]` in sync storage. A single value appl
 | serverNormalizeWhitespace | serverNormalizeWhitespace | true | true | serverTextNormalizationEnabled |
 | serverRemoveCitationMarkers | serverRemoveCitationMarkers | true | true | serverTextNormalizationEnabled |
 | serverRemoveMarkdownMarkers | serverRemoveMarkdownMarkers | true | true | serverTextNormalizationEnabled |
+| textReplacements | textReplacements | "" | "" | Browser and server, literal FROM => TO |
 | serverCustomRemovalMode | serverCustomRemovalMode | "exact" | "exact" |  |
 | serverCustomExactRemovals | serverCustomExactRemovals | "" | "" | serverCustomRemovalMode |
 | serverCustomRegexRemovals | serverCustomRegexRemovals | "" | "" | serverCustomRemovalMode |

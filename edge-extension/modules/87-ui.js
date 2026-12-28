@@ -256,11 +256,11 @@
                 </div>
                 <label for="tts-speed" style="display:block; margin-bottom:4px;">Requested speed: <span id="speed-value">${this.CONFIG.SPEECH_RATE.toFixed(1)}</span>x</label>
                 <input type="range" id="tts-speed" min="0.5" max="5" step="0.1" value="${this.CONFIG.SPEECH_RATE}" style="width:100%;">
-                <details style="font-size:12px;margin-bottom:6px">
-                    <summary style="cursor:pointer">Last playback rate</summary>
+                <div style="font-size:12px;margin-bottom:6px">
+                    <strong>Last playback rate</strong>
                     <div id="tts-rate-info">No playback yet.</div>
                     <button type="button" id="tts-normal-rate">Use 1× speed</button>
-                </details>
+                </div>
                 <label for="tts-highlight-toggle" style="display:flex; align-items:center; gap:6px; margin-top:6px; cursor:pointer;"><input type="checkbox" id="tts-highlight-toggle" ${this.CONFIG.WORD_HIGHLIGHT_ENABLED ? 'checked' : ''} style="margin:0;">🖍️ Word highlight</label>
                 <label for="tts-gap-trim-toggle" style="display:flex; align-items:center; gap:6px; margin-top:6px; cursor:pointer;"><input type="checkbox" id="tts-gap-trim-toggle" ${this.CONFIG.GAP_TRIM_ENABLED ? 'checked' : ''} style="margin:0;">✂️ Gap trim</label>
                 <label for="tts-read-user-toggle" style="display:flex; align-items:center; gap:6px; margin-top:6px; cursor:pointer;"><input type="checkbox" id="tts-read-user-toggle" ${this.CONFIG.READ_USER_MESSAGES ? 'checked' : ''} style="margin:0;">👤 Read user msgs</label>

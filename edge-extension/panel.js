@@ -12,7 +12,7 @@
   var css = $('style',
     '#ttsp{font:13px/1.5 system-ui;border:1px solid #8795a755;border-radius:12px;margin:8px 0 16px;padding:12px;overflow-wrap:anywhere;text-align:left}' +
     '#ttsp .ttsp-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0}' +
-    '#ttsp h2,#ttsp h3{font-size:1.1em;margin:0}#ttsp summary{cursor:pointer;font-weight:600;padding:5px 0}' +
+    '#ttsp h2,#ttsp h3{font-size:1.1em;margin:0}' +
     '#ttsp button,#ttsp select,#ttsp input[type=number]{font:inherit;border:1px solid #8795a799;border-radius:6px;background:transparent;color:inherit;max-width:100%;padding:4px 8px}' +
     '#ttsp button:enabled{cursor:pointer}#ttsp button:enabled:hover{background:#7089c326}#ttsp button:disabled{opacity:.5}#ttsp li span{flex:1 1 160px}#ttsp ul{max-height:190px;overflow:auto}#ttsp option{background:Canvas;color:CanvasText}#ttsp ul{list-style:none;margin:4px 0;padding:0}' +
     '#ttsp .ttsp-warn{color:light-dark(#9b321b,#ffa38f)}#ttsp .ttsp-dim{opacity:.6}');
@@ -28,8 +28,8 @@
   }
 
   var conn = $('div', 'Connecting...', 'ttsp-row'); conn.setAttribute('role', 'status'); sec.append(conn);
-  var setup = $('details');
-  setup.append($('summary','Set up the Windows helper'),
+  var setup = $('div', null, 'ttsp-info');
+  setup.append($('h3','Set up the Windows helper'),
     $('p','Run this in PowerShell from the repository folder, then choose Retry. Each distinct extension ID needs setup once. Close other readers before updating the helper.'));
   var browser = navigator.userAgent.includes('Edg/') ? 'Edge' : 'Chrome';
   var command = 'powershell.exe -NoProfile -File .\\native-host\\install.ps1 -Browser ' + browser + ' -ExtensionId ' + chrome.runtime.id;
@@ -79,7 +79,7 @@
   });
   sec.append(indRow, warn);
 
-  var det = $('details'); det.append($('summary', 'Playback & notifications'), profLine, indRow, warn); sec.append(det);
+  var det = $('div', null, 'more'); det.append($('h3', 'Playback & notifications'), profLine, indRow, warn); sec.append(det);
   var dirty = false, online = false, saveTimer = null, pending = null;
   var selMode = document.createElement('select'), selAlert = document.createElement('select');
   ['continue', 'queue', 'interrupt'].forEach(function (m) { selMode.add(new Option({continue:'Keep reading · leave others unread',queue:'Queue in completion order',interrupt:'Switch at the next sentence'}[m], m)); });
@@ -176,12 +176,12 @@
     bSave.hidden = !modeFailed && !(dirty && !online);
     document.dispatchEvent(new CustomEvent('tts-shared-status', {detail:text}));
   }
-  var diagnostics = $('details');
+  var diagnostics = $('div', null, 'ttsp-info');
   var clear = mk('Clear events', function () {
     send({op:'clearEvents'});
     clear.textContent = 'Cleared';
   });
-  diagnostics.append($('summary','Playback diagnostics'),
+  diagnostics.append($('h3','Playback diagnostics'),
     $('p','The last 100 events from this browser profile stay in memory. The export uses temporary labels for profiles, tabs and readings and excludes chat names, text and URLs.'),
     mk('Download events', function () { send({op:'events'}); }), clear);
   det.append(diagnostics);

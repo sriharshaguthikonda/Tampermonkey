@@ -260,14 +260,14 @@ function testOptionsInventory() {
     const inventory = fs.readFileSync(path.join(repoRoot, 'docs/plans/tts-options-inventory.md'), 'utf8');
     const tables = inventory.split('## Browser and helper')[0].split('\n')
         .filter(line => /^\| [a-z]/.test(line)).map(line => line.split('|').slice(1,-1).map(s => s.trim()));
-    assert.equal(new Set(tables.map(row => row[0])).size, 84);
+    assert.equal(new Set(tables.map(row => row[0])).size, 85);
     const worker = fs.readFileSync(path.join(repoRoot, 'edge-extension/background.js'),'utf8');
     const sites = ['chatgpt','local','file'];
     function defaults(source, end) {
         const start = source.indexOf('const BASE_DEFAULT_SETTINGS');
         const declarations = source.slice(start, source.indexOf(end, start));
         return runInNewContext(declarations + '\nPROFILE_DEFAULT_SETTINGS', {
-            PROFILE_CHATGPT: sites[0], PROFILE_LOCAL: sites[1], PROFILE_FILE: sites[2]
+            PROFILE_CHATGPT: sites[0], PROFILE_LOCAL: sites[1], PROFILE_FILE: sites[2], PROFILE_OTHER: 'other'
         });
     }
     const install = defaults(worker, 'function getProfileFromUrl');
@@ -292,26 +292,35 @@ function testOptionsInventory() {
     }
 }
 
-function testSearchRestoresDisclosure() {
+function testExpandedSettingsSearch() {
     const {window} = makeRuntime();
     const el = id => window.document.getElementById(id);
     const search = term => {
         el('settingsSearch').value = term;
         el('settingsSearch').dispatchEvent(new window.Event('input'));
     };
-    const previous = el('autoReadStableMs').closest('details');
-    previous.open = true;
-    const shortcuts = el('hotkeyLoopToggle').closest('details');
+    assert.equal(window.document.querySelectorAll('details').length,0);
+    const key = (opts) => {
+        const e = new window.KeyboardEvent('keydown',{key:'f',bubbles:true,cancelable:true,...opts});
+        el('speechRate').dispatchEvent(e);
+        return e.defaultPrevented;
+    };
     search('loop');
-    assert.equal(shortcuts.open,true);
+    assert.equal(key({ctrlKey:true,shiftKey:true}),false);
+    assert.equal(key({ctrlKey:true}),true);
+    assert.equal(window.document.activeElement,el('settingsSearch'));
+    assert.equal(el('settingsSearch').selectionEnd,4);
     assert.equal(el('loopOnEnd').closest('.field').hidden,false);
     search('keyboard speed');
     assert.equal(el('hotkeySpeedUp').closest('.field').hidden,false);
     search('no such option');
     assert.equal(el('noResults').hidden,false);
     el('noResults').querySelector('button').click();
-    assert.equal(shortcuts.open,false);
-    assert.equal(previous.open,true);
+    assert.equal(el('hotkeyLoopToggle').closest('.more').hidden,false);
+    assert.equal(el('autoReadStableMs').closest('.more').hidden,false);
+    assert.equal(window.__TTSProfile.getProfileFromUrl('https://reader.example/c/1'),'other');
+    assert.equal(window.__TTSProfile.getProfileDefaults('other').globalPasteEnabled,false);
+    assert.equal(window.__TTSProfile.getProfileDefaults('other').regularAutoSend,false);
     assert.equal(window.document.activeElement,el('settingsSearch'));
     assert.equal(window.document.querySelectorAll('.card[hidden]').length,0);
     window.close();
@@ -375,7 +384,7 @@ async function testFailuresAndStaleCallbacks() {
 
 (async () => {
     testOptionsInventory();
-    testSearchRestoresDisclosure();
+    testExpandedSettingsSearch();
     await testFailuresAndStaleCallbacks();
     testNewerEditBeforeOlderWriteCompletionNeverFlashesSaved();
     await testFailedDraftSurvivesProfileSwitch();

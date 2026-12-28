@@ -100,6 +100,11 @@
             return matches[0] || null;
         },
 
+        isUsAvaOnline(voice) {
+            return voice?.localService !== true &&
+                voice?.name === 'Microsoft Ava Online (Natural) - English (United States)';
+        },
+
         findAutoPreferredBrowserAvaVoice(voices = null) {
             const availableVoices = Array.isArray(voices) ? voices : this.getAvailableBrowserVoices();
             if (!availableVoices || availableVoices.length === 0) return null;
@@ -109,7 +114,8 @@
                 && !this.isMultilingualVoiceCandidate(voice)
             );
             if (avaVoices.length === 0) return null;
-            return avaVoices.find((voice) => !this.isLikelyUnstableVoice(voice))
+            return avaVoices.find(voice => this.isUsAvaOnline(voice))
+                || avaVoices.find((voice) => !this.isLikelyUnstableVoice(voice))
                 || avaVoices[0];
         },
 
@@ -346,7 +352,7 @@
             }
 
             return voices.find(v => /natural|neural/i.test(v.name))
-                || voices.find(v => /ava/i.test(v.name || '') && !/multilingual/i.test(v.name || ''))
+                || voices.find(v => this.isAvaVoiceCandidate(v) && !this.isMultilingualVoiceCandidate(v))
                 || voices.find(v => v.lang && v.lang.toLowerCase().startsWith('en') && !this.isLikelyUnstableVoice(v))
                 || voices.find(v => v.lang && v.lang.toLowerCase().startsWith('en'))
                 || voices[0];
@@ -356,13 +362,16 @@
             // SpeechSynthesisUtterance.rate is a float. Ignore representation noise at 1.6 or 2.3.
             if (Number.isFinite(applied)) applied = Number(applied.toFixed(3));
             const label = server ? 'Server' : 'Browser';
-            const speed = Number.isFinite(applied) ? applied + '× applied' : 'rate unknown';
+            // Only the US online voice was timed. The utterance rate is an input to Edge.
+            const measuredAva = !server && this.isUsAvaOnline(voice) && applied >= 2;
+            const speed = Number.isFinite(applied)
+                ? applied + (measuredAva ? '× sent to browser' : '× applied') : 'rate unknown';
             let reason = '';
             if (server && requested > applied) reason = ' Server limit is 2×.';
             else if (applied < requested && this.fastVoiceFailures?.has(voice?.voiceURI)) reason = ' Reduced after a voice error.';
             else if (Number.isFinite(applied) && applied < requested) reason = applied === 3 ? ' Tested local limit.' : ' Voice stability limit.';
-            else if (/Microsoft Ava Online \(Natural\)/i.test(voice?.name) && requested > 2) {
-                reason = ' Ava Online plateaued near 2× in tests.';
+            else if (measuredAva) {
+                reason = ' In Edge 159 tests, Ava Online plateaued near 2× even at higher settings.';
             }
             if (applied === 3 && this.isFastVoiceEligible(voice)) {
                 const measured = voice.name.startsWith('Microsoft David ') ? '3.02' : '2.96';

@@ -1069,7 +1069,8 @@
 
                 this.ttsActive = true;
                 this.isPaused = false;
-                const utterance = new SpeechSynthesisUtterance(text);
+                const speech = this.prepareSpeech(text, this.CONFIG.TEXT_REPLACEMENTS);
+                const utterance = new SpeechSynthesisUtterance(speech.text);
                 utterance.__tmxSessionId = this.playbackSessionId;
                 const preferredVoice = this.resolvePreferredVoice(speakerEmoji, { forceBrowser: forceBrowserVoiceRouting });
                 if (preferredVoice) utterance.voice = preferredVoice;
@@ -1080,7 +1081,8 @@
                 if (this.CONFIG.WORD_HIGHLIGHT_ENABLED) {
                     utterance.onboundary = (event) => {
                         if (this.isStaleUtterance(utterance)) return;
-                        this.highlightCurrentWord(event);
+                        this.highlightCurrentWord(speech.sourceIndex
+                            ? {name:event.name, charIndex:speech.sourceIndex(event.charIndex)} : event);
                     };
                 }
 
@@ -1235,6 +1237,47 @@
             return 'exact';
         },
 
+        // Match the original text once. Browser boundaries use UTF-16 offsets
+        // in the spoken string, but highlighting and resume use the page text.
+        prepareSpeech(text, rawRules) {
+            if (!rawRules || !text) return {text};
+            const rules = [];
+            for (const line of rawRules.split(/\r?\n/)) {
+                const sep = line.indexOf('=>');
+                if (sep < 0) continue;
+                const from = line.slice(0, sep).trim();
+                const to = line.slice(sep + 2).trim();
+                if (from && to && text.includes(from)) rules.push({from, to});
+            }
+            if (!rules.length) return {text};
+
+            let cursor = 0;
+            const spans = [];
+            const parts = [];
+            let delta = 0;
+            for (let i = 0; i < text.length; i++) {
+                const rule = rules.find(rule => text.startsWith(rule.from, i));
+                if (!rule) continue;
+                parts.push(text.slice(cursor, i), rule.to);
+                const start = i + delta;
+                spans.push({start, end: start + rule.to.length, source: i});
+                delta += rule.to.length - rule.from.length;
+                cursor = i + rule.from.length;
+                i = cursor - 1;
+            }
+            parts.push(text.slice(cursor));
+            return {
+                text: parts.join(''),
+                sourceIndex(index) {
+                    for (const span of spans) {
+                        if (index < span.start) return index - span.start + span.source;
+                        if (index < span.end) return span.source;
+                    }
+                    return index - delta;
+                }
+            };
+        },
+
         parseServerRemovalLines(rawValue) {
             if (typeof rawValue !== 'string') return [];
             return rawValue
@@ -1313,11 +1356,12 @@
         normalizeTextForServerTts(text, context = {}) {
             const source = typeof text === 'string' ? text : '';
             if (!source) return '';
+            const speech = this.prepareSpeech(source, this.CONFIG.TEXT_REPLACEMENTS);
             if (!this.CONFIG.SERVER_TEXT_NORMALIZATION_ENABLED) {
-                return source.trim();
+                return speech.text.trim();
             }
 
-            let normalized = source
+            let normalized = speech.text
                 .replace(/\r\n/g, '\n')
                 .replace(/\u00A0/g, ' ');
 

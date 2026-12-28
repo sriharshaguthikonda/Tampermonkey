@@ -205,3 +205,25 @@ async function main() {
     await nextParagraph();
 }
 main().then(()=>console.log('PASS server sentence recovery and cache ownership'));
+
+{
+    const {r}=fixture();
+    const text='🟢 CPU and category done';
+    const rules='CPU => central processor\ncentral => wrong\ncategory => x\ncat => bad\nCPU => last';
+    const speech=r.prepareSpeech(text,rules);
+    assert.equal(speech.text,'🟢 central processor and x done');
+    for(const word of ['🟢','and','done']) {
+        assert.equal(speech.sourceIndex(speech.text.indexOf(word)),text.indexOf(word));
+    }
+    assert.equal(speech.sourceIndex(speech.text.indexOf('processor')),3);
+    assert.equal(speech.sourceIndex(speech.text.indexOf('x')),text.indexOf('category'));
+    assert.equal(speech.sourceIndex(speech.text.length),text.length);
+    assert.equal(r.prepareSpeech('ab .+ AB','a => b\nab => q\n.+ => $&').text,'bb $& AB');
+    assert.equal(r.prepareSpeech('CPU','bad\n => bad\nCPU => ').text,'CPU');
+    assert.equal(r.prepareSpeech('CPU','').sourceIndex,undefined);
+    r.CONFIG.TEXT_REPLACEMENTS=rules;
+    for (const on of [true,false]) {
+        r.CONFIG.SERVER_TEXT_NORMALIZATION_ENABLED=on;
+        assert.equal(r.normalizeTextForServerTts(text),speech.text);
+    }
+}

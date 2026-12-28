@@ -110,6 +110,9 @@
         if (typeof settings.serverCustomRemovalMode === 'string') {
             TTSReader.setServerCustomRemovalMode(settings.serverCustomRemovalMode, silent);
         }
+        if (typeof settings.textReplacements === 'string') {
+            TTSReader.CONFIG.TEXT_REPLACEMENTS = settings.textReplacements;
+        }
         if (typeof settings.serverCustomExactRemovals === 'string') {
             TTSReader.CONFIG.SERVER_CUSTOM_EXACT_REMOVALS = settings.serverCustomExactRemovals;
         }
