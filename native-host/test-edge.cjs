@@ -39,8 +39,109 @@ function prepare() {
     const hook="if (m.op === 'grant' && globalThis.dropOneGrant) { globalThis.dropOneGrant=false; return lost('Test disconnect'); }";
     assert.ok(source.includes("if (bridge !== native) return;"));
     fs.writeFileSync(worker,source.replace("if (m.op === 'duplicate')",hook+"\n        if (m.op === 'duplicate')"));
+    const bootstrap=path.join(root,'edge-extension/modules/99-bootstrap.js');
+    const boot=fs.readFileSync(bootstrap,'utf8');
+    const anchor='chrome.storage.sync.get(null, (items) => {';
+    assert.ok(boot.includes(anchor));
+    fs.writeFileSync(bootstrap,boot.replace(anchor,
+        '(' + interceptInitialRead.toString() + ')(TTSReader, (items) => {'));
     fs.copyFileSync(path.join(__dirname,'../build.js'),path.join(root,'build.js'));
     execFileSync(process.execPath,[path.join(root,'build.js')],{stdio:'inherit'});
+}
+// Runs in the disposable build's isolated content world. No real clipboard or account.
+function interceptInitialRead(reader, callback) {
+    if (location.pathname !== '/c/tts-paste-probe') return chrome.storage.sync.get(null,callback);
+    const probe=window.__bootProbe={calls:0,listeners:0,pastes:0,release:callback};
+    const init=reader.init.bind(reader);
+    reader.init=()=>{
+        probe.calls++;
+        const add=document.addEventListener;
+        document.addEventListener=function(type,...args) {
+            if (type==='paste') probe.listeners++;
+            return add.call(this,type,...args);
+        };
+        try { return init(); } finally { document.addEventListener=add; }
+    };
+    const apply=reader.applyPromptText.bind(reader);
+    reader.applyPromptText=(text,opts)=>{probe.pastes++;return apply(text,opts);};
+    if (location.search==='?throw') {
+        const setter=reader.setGlobalPasteEnabled;
+        reader.setGlobalPasteEnabled=()=>{
+            reader.setGlobalPasteEnabled=setter;
+            probe.threw=true;
+            throw Error('fixture setter failure');
+        };
+        callback({});
+    }
+}
+
+async function pasteBootstrap(a) {
+    const page=await a.context.newPage();
+    const html=fs.readFileSync(path.join(__dirname,'../fixtures/chatgpt.com/2026-09-21-composing/conversation.html'),'utf8');
+    const url='https://chatgpt.com/c/tts-paste-probe';
+    await page.route('**/*',route=>route.request().url().split('?')[0]===url ?
+        route.fulfill({contentType:'text/html',body:'<!doctype html><title>Paste probe</title>'+
+            '<aside data-state="open">Sidebar</aside><main>'+html+'</main>'}) : route.abort());
+    const probe=(action='state')=>a.worker.evaluate(async ({url,action})=>{
+        const [tab]=await chrome.tabs.query({url:url+'*'});
+        const [entry]=await chrome.scripting.executeScript({target:{tabId:tab.id},args:[action],func:act=>{
+            const p=window.__bootProbe, r=window.__TTSNS.TTSReader;
+            if (act==='release') p.release({settingsByProfile:{chatgpt:{
+                globalPasteEnabled:true,niceAutoPasteEnabled:false,regularPasteEnabled:true,regularAutoSend:false
+            }}});
+            return [p.calls,p.listeners,p.pastes,!!p.threw,r.CONFIG.GLOBAL_PASTE_ENABLED];
+        }});
+        return entry.result;
+    },{url,action});
+    try {
+        await page.goto(url+'?throw');
+        await page.locator('#tts-control-panel').waitFor({state:'attached'});
+        assert.deepEqual((await probe()).slice(0,4),[1,1,0,true]);
+        await page.goto(url);
+        await page.locator('#tts-control-panel').waitFor({state:'attached'});
+        assert.deepEqual(await probe('release'),[1,1,0,false,true]);
+        const draft=page.locator('[data-oracle="composer"]');
+        await draft.evaluate(node=>{node.textContent='';});
+        const paste=role=>page.evaluate(role=>{
+            const node=document.createElement(role==='editor'?'textarea':'div');
+            node.textContent='Protected area';
+            node.style.cssText='position:fixed;left:0;top:0';
+            if (role) node.setAttribute('role',role==='editor'?'textbox':role);
+            document.body.append(node);
+            if (role==='editor') node.focus();
+            else document.activeElement.blur();
+            const data=new DataTransfer();
+            data.setData('text/plain','A neutral sentence.');
+            const allowed=node.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+            node.remove();
+            return allowed;
+        },role);
+        for (const role of ['dialog','menu','editor']) assert.equal(await paste(role),true,role);
+        assert.equal((await probe())[2],0);
+        assert.equal(await paste(''),false);
+        assert.equal((await draft.innerText()).trim(),'A neutral sentence.');
+        assert.deepEqual(await probe(),[1,1,1,false,true]);
+        const original=await a.worker.evaluate(()=>chrome.storage.sync.get('settingsByProfile'));
+        const change=enabled=>a.worker.evaluate(async enabled=>{
+            const {settingsByProfile:profiles={}}=await chrome.storage.sync.get('settingsByProfile');
+            await chrome.storage.sync.set({settingsByProfile:{...profiles,chatgpt:{
+                ...profiles.chatgpt,globalPasteEnabled:enabled
+            }}});
+        },enabled);
+        try {
+            await change(true);
+            await page.reload();
+            await page.locator('#tts-control-panel').waitFor({state:'attached'});
+            await change(false);
+            for (let n=0;n<40 && (await probe())[4];n++) await delay(50);
+            assert.equal((await probe())[4],false,'new paste preference delivered');
+            assert.deepEqual(await probe('release'),[1,1,0,false,false],'late read lost the newer preference');
+        } finally {
+            await a.worker.evaluate(saved=>saved.settingsByProfile ? chrome.storage.sync.set(saved)
+                : chrome.storage.sync.remove('settingsByProfile'),original);
+        }
+        console.log('PASS bootstrap timeout, throwing setter, late settings, one paste, dialog/menu/editor guards');
+    } finally { await page.close(); }
 }
 async function open(channel, panel, executablePath, profileDir='') {
     const ext = path.join(root,'dist',channel);
@@ -993,6 +1094,7 @@ async function profileWrites() {
 
 async function main() {
     prepare();
+    if (process.env.TTS_PASTE_ONLY) return pasteBootstrap(await open('prod','options.html'));
     await profileWrites();
     if (process.env.TTS_SETTINGS_ONLY) return;
     const a=await open('prod','options.html');
@@ -1040,6 +1142,7 @@ async function main() {
     }
     await overlayModes(a);
     await readingSpace(a);
+    await pasteBootstrap(a);
     await completion(a,b);
     await streamedReply(a);
     await mutedTab(a);

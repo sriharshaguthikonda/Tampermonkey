@@ -157,6 +157,35 @@ runCase('late storage callback reapplies settings without reinitializing', () =>
     assert.strictEqual(lateCallbackSandbox.state.globalPasteCalls.at(-1), false);
 });
 
+const pasteValue = enabled => ({ chatgpt: { globalPasteEnabled: enabled } });
+function broadcastPaste(state, enabled, area = 'sync') {
+    state.storageChangeListener({ settingsByProfile: { newValue: pasteValue(enabled) } }, area);
+}
+
+for (const early of [true, false]) {
+    runCase('paste change ' + (early ? 'before' : 'after') + ' timeout survives stale initial read', () => {
+        const { state } = loadSandbox();
+        if (early) broadcastPaste(state, false);
+        state.timers[0].callback();
+        if (!early) broadcastPaste(state, false);
+        assert.strictEqual(state.globalPasteCalls.at(-1), false, 'timeout must preserve the new setting');
+        state.storageCallback({ settingsByProfile: pasteValue(true) });
+        assert.strictEqual(state.globalPasteCalls.at(-1), false, 'stale read must not turn paste back on');
+        assert.strictEqual(state.initCalls, 1);
+    });
+}
+
+runCase('local changes do not mask sync and fresh broadcasts still win', () => {
+    const { state } = loadSandbox();
+    state.timers[0].callback();
+    broadcastPaste(state, true, 'local');
+    state.storageCallback({ settingsByProfile: pasteValue(false) });
+    assert.strictEqual(state.globalPasteCalls.at(-1), false);
+    broadcastPaste(state, true);
+    assert.strictEqual(state.globalPasteCalls.at(-1), true);
+    assert.strictEqual(state.initCalls, 1);
+});
+
 runCase('runtime lastError initializes with profile defaults', () => {
     const sandbox = loadSandbox();
     sandbox.chrome.runtime.lastError = { message: 'storage unavailable' };

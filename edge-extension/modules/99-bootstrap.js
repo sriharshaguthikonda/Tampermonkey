@@ -305,9 +305,17 @@
         const profile = getCurrentProfile();
         TTSReader.settingsProfile = profile;
         let initialized = false;
+        // A stalled initial read may resolve with a snapshot older than onChanged.
+        // Retain only the latest change per settings key until that read settles.
+        let changesDuringLoad = {};
         const applyAndInit = (items, source) => {
+            const snapshot = { ...items, ...changesDuringLoad };
+            if (source !== 'timeout') changesDuringLoad = null;
             safeInit(`applySettings:${source}`, () => {
-                applySettings(getStoredProfileSettings(items || {}, profile), { silent: true });
+                applySettings({
+                    ...getStoredProfileSettings(snapshot, profile),
+                    ...window.__TTSProfile?.pendingSettings(profile)
+                }, { silent: true });
             });
             if (!initialized) {
                 initialized = true;
@@ -341,6 +349,13 @@
 
         chrome.storage.onChanged.addListener((changes, area) => {
             if (area !== 'sync') return;
+            if (changesDuringLoad) {
+                for (const [key, change] of Object.entries(changes)) {
+                    if (key === SETTINGS_STORAGE_KEY || Object.prototype.hasOwnProperty.call(BASE_DEFAULT_SETTINGS, key)) {
+                        changesDuringLoad[key] = change.newValue;
+                    }
+                }
+            }
 
             if (Object.prototype.hasOwnProperty.call(changes, SETTINGS_STORAGE_KEY)) {
                 const profile = TTSReader.settingsProfile || getCurrentProfile();
