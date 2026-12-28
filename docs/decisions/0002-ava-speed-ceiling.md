@@ -1,24 +1,24 @@
-# 0002 — Ava speed ceiling: 2x for online voices; caps unchanged
+# 0002 — Ava speed ceiling: US Ava Online in Edge 159
 
 Status: accepted 2026-12-25. Plan: [docs/plans/tts-zcode-handoff.md](../plans/tts-zcode-handoff.md). Evidence: [docs/Research/tts-speed-ava/README.md](../Research/tts-speed-ava/README.md).
 
-## Decision 1 — the ceiling is 2x for online natural voices
+## Decision 1 — US Ava Online plateaued near 2× in Edge 159
 
-No supported route keeps "Microsoft Ava Online (Natural) - English (United States)" above 2x through window.speechSynthesis. Measured twice on 2026-12-25: every requested rate from 2 to 4 takes the same time, and Microsoft documents the prosody rate as 0.5 to 2. Stop spending time on it.
+Two muted Web Speech runs returned nearly identical times from 2× through 4× on the short passage. The long passage was tested up to 3×. The [December 28 review](../Research/tts-speed-ava/backend-matrix.md) found no verified Web Speech switch for a higher effective speed. Azure SSML documentation describes a different interface.
 
 | Backend | Ceiling | Basis |
 | --- | --- | --- |
-| Edge online natural voices (Ava) | 2.0x | measured twice on 2026-12-25; documented by Microsoft |
+| Microsoft US Ava Online | about 2.0x | measured twice in Edge 159 |
 | Local Microsoft David (US) and Microsoft James (Australia), selected explicitly, extension only | asks for up to 3.0x | 774ce10; the effective speed above 2x was never measured |
 | Other browser voices | the configured rate, 1.6x for voices treated as unstable | 40-voice.js |
 | Local server path | 2.0x | enforced in 70-auto-read.js and again in background.js |
 | A local model behind the server path | not part of this measurement | see "What unlocks a faster local backend" |
 
-Only Ava was measured. The other online natural voices share the documented bound but were not measured. The limits of the measurement are listed in the evidence README.
+Of the online voices, these runs measured only US Ava Online. Other voices and later browser versions need their own measurements.
 
-## Decision 2 — caps, voice choice and routing stay as they are
+## Decision 2 — preserve explicit voice choices and caps
 
-Voice choice, routing and every cap stay as they are. Both server guards stay at 2x until a controlled backend-specific test proves safe support.
+Automatic browser selection prefers the measured US Ava Online over similarly named voices. Explicit choices and speaker mappings retain priority. Both server guards stay at 2x until a controlled backend-specific test proves safe support.
 
 ## Decision 3 — what is deferred and why
 

@@ -40,3 +40,115 @@ issue_29:
       finding: "A sandbox relay for a different platform."
   local_check: "After a single-process PowerShell probe stalled, separate compiled proxies shared one broker. Disposable Edge profiles connected with distinct IDs, including registration while the first was connected. A forced broker exit blocked new audio until recovery."
   packaging: "Use the Windows .NET Framework compiler with a prerequisite check. Go would need a separate toolchain here. No resident GUI, extra server, model or redistribution of another project's source."
+
+issue_35:
+  date: "2026-12-28"
+  goal: Faster accurate US English speech on Windows while preserving the selected voice.
+  verdict: Keep Edge Web Speech for Ava. Compare existing neural engines separately. No new service.
+  report: tts-speed-ava/backend-matrix.md
+  search:
+    terms: [high speed synthetic speech intelligibility, accelerated screen reader comprehension, pitch preserving playback, speech synthesis word boundaries, Windows neural speech CPU, Vulkan voice synthesis, PCM loopback server]
+    sources: [GitHub repositories, code, issues, pull requests, forks, npm, PyPI, Hugging Face, ISCA, Microsoft Research, Hacker News, MCP registry, patent-workflow fast]
+    limits: "Discarded one article URL with HTTP 403 and one discovery route with HTTP 429. Direct npm search worked. All retained links returned HTTP 200."
+    second_pass: "SAPI, DAISY, NVDA, phoneme alignment and forced duration led back to synthesis controls or separate audio playback. No verified faster switch for native Edge Ava."
+  candidates:
+    - name: "Direct Audio for Edge TTS"
+      url: https://raw.githubusercontent.com/sguzman/edge-tts/main/src/content/direct-audio-engine.js
+      verified: source
+      recheck_after: "2027-01-28"
+      finding: "Requests normal synthesis and adjusts pitch-preserving playback. Needs separate audio access."
+    - name: "Azure Speech SDK"
+      url: https://raw.githubusercontent.com/microsoft/cognitive-services-speech-sdk-js/master/src/sdk/SpeechSynthesizer.ts
+      verified: source
+      recheck_after: "2027-01-28"
+      finding: "Supports word boundaries and SSML. Separate service and credentials."
+    - name: "OpenAI Edge TTS"
+      url: https://raw.githubusercontent.com/travisvn/openai-edge-tts/main/app/tts_handler.py
+      verified: source
+      recheck_after: "2027-01-28"
+      finding: "Converts a speed setting into a synthesis rate. No independent time scaling."
+    - name: "edge-tts"
+      url: https://raw.githubusercontent.com/rany2/edge-tts/master/src/edge_tts/communicate.py
+      verified: source
+      recheck_after: "2027-01-28"
+      finding: "Receives boundary metadata through a separate client. No direct Web Speech speed increase."
+    - name: "NaturalVoiceSAPIAdapter"
+      url: https://raw.githubusercontent.com/gexgd0419/NaturalVoiceSAPIAdapter/master/NaturalVoiceSAPIAdapter/TTSEngine.cpp
+      verified: source
+      recheck_after: "2027-01-28"
+      finding: "Translates SAPI settings to prosody. High requested rates do not establish throughput."
+    - name: "Sonic"
+      url: https://raw.githubusercontent.com/waywardgeek/sonic/master/sonic.c
+      verified: source
+      recheck_after: "2027-01-28"
+      finding: "Time compression requires samples which this Web Speech route does not provide."
+    - name: "Phonon 31M"
+      url: https://huggingface.co/gradium/phonon-31m-en
+      verified: live
+      recheck_after: "2027-01-28"
+      finding: "Four voices ran on Windows CPU using ptts 0.10.2. Zoey was fastest in the sample."
+    - name: "Phonon OpenAI server"
+      url: https://raw.githubusercontent.com/gradium-ai/xn-ptts/main/ptts-openai-server/src/speech.rs
+      verified: source
+      recheck_after: "2027-01-28"
+      finding: "Speed other than 1 is rejected or ignored. The reader also requires different routes."
+    - name: "Reverb-TTS"
+      url: https://huggingface.co/software-mansion/Reverb-TTS
+      verified: metadata
+      recheck_after: "2027-01-28"
+      finding: "Smaller OmniVoice derivative. Experimental audio.cpp presets merit a matched comparison."
+    - name: "NeuTTS Mini 1"
+      url: https://raw.githubusercontent.com/neuphonic/neutts/main/neutts/neutts_mini.py
+      verified: source
+      recheck_after: "2027-01-28"
+      finding: "Streaming word timings could support highlighting. Model access requires agreement."
+    - name: "Phonon 13M"
+      url: https://huggingface.co/gradium/phonon-13m-en
+      verified: metadata
+      recheck_after: "2027-01-28"
+      finding: "Published improvement on difficult sentences. Model access and license differ from 31M."
+    - name: "OmniVoice.cpp"
+      url: https://raw.githubusercontent.com/ServeurpersoCom/omnivoice.cpp/master/src/tts-server.h
+      verified: source
+      recheck_after: "2027-01-28"
+      finding: "24 kHz PCM is available. The voice and synthesis routes differ."
+    - name: "ZONOS3 Mini"
+      url: https://raw.githubusercontent.com/Zyphra/ZONOS3-Mini/main/servers/ggml/README.md
+      verified: metadata
+      recheck_after: "2027-01-28"
+      finding: "Vulkan on integrated GPUs is documented. The local reader protocol is unverified."
+    - name: "KittenTTS 2"
+      url: https://github.com/KittenML/KittenTTS
+      verified: metadata
+      recheck_after: "2027-01-28"
+      finding: "Windows voice catalog. Needs matched listening data."
+    - name: "VoXtream3"
+      url: https://github.com/herimor/voxtream
+      verified: metadata
+      recheck_after: "2027-01-28"
+      finding: "Rate control in syllables per second. No local AMD performance evidence."
+    - name: "Syrdal et al."
+      url: https://www.isca-archive.org/interspeech_2012/syrdal12_interspeech.pdf
+      verified: metadata
+      recheck_after: "2027-01-28"
+      finding: "Human transcription at six rates through 450 WPM."
+    - name: "Bragg et al."
+      url: https://wildlab.cs.washington.edu/Publications_files/Bragg_CHI2018.pdf
+      verified: metadata
+      recheck_after: "2027-01-28"
+      finding: "Comprehension using spoken questions and calibrated listening rates."
+    - name: "Time compression and speaking style"
+      url: https://www.cstr.ed.ac.uk/downloads/publications/2014/salb_IS14.pdf
+      verified: metadata
+      recheck_after: "2027-01-28"
+      finding: "English word recognition favored compression after synthesis in this study."
+    - name: "VoXtream2 test prompts"
+      url: https://huggingface.co/datasets/herimor/voxtream2-test
+      verified: metadata
+      recheck_after: "2027-01-28"
+      finding: "Reuse matched slow, normal and fast prompts for speaking-rate control."
+    - name: "SUSgen"
+      url: https://github.com/ecooper7/SUSgen
+      verified: metadata
+      recheck_after: "2027-01-28"
+      finding: "Reuse semantically unpredictable sentences for transcription tests."

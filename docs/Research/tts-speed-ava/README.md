@@ -2,6 +2,8 @@
 
 Decision: [0002 — Ava speed ceiling](../../decisions/0002-ava-speed-ceiling.md). Run 1: 2026-12-24T21:13Z. Run 2: 2026-12-25T06:10Z.
 
+[Compare the Windows neural engines and published high-speed listening benchmarks](backend-matrix.md).
+
 ## Question
 
 Can "Microsoft Ava Online (Natural) - English (United States)" read faster than 2x in Edge through window.speechSynthesis?
