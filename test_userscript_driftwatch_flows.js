@@ -436,11 +436,15 @@ async function testLocalVoiceRates() {
         window.SpeechSynthesisUtterance = class {};
         reader.CONFIG.SPEECH_RATE = 5;
         for (const name of ['Microsoft David - English (United States)', 'Microsoft James - English (Australia)']) {
-            const voice = { name, voiceURI: name, localService: true };
-            reader.currentVoice = voice;
-            reader.CONFIG.VOICE_PREFERENCES.preferredVoice = null;
-            assert.strictEqual(reader.createUtterance('Hello').rate, 1.6);
-            reader.CONFIG.VOICE_PREFERENCES.preferredVoice = name;
+            const voice = { name, voiceURI: name, localService: true, lang:'en-US' };
+            reader.voices = [voice];
+            reader.setVoice('');
+            assert.strictEqual(reader.createUtterance('Hello').rate, 1.6, 'automatic selection stays guarded');
+            reader.setVoice(name);
+            assert.strictEqual(reader.createUtterance('Hello').rate, 3, 'explicit selection applies immediately');
+            reader.currentVoice = null;
+            assert.strictEqual(reader.getSafeSpeechRate(voice), 1.6, 'stored name alone is insufficient');
+            reader.restoreVoicePreferences();
             const utterance = reader.createUtterance('Hello');
             assert.strictEqual(utterance.voice, voice);
             assert.strictEqual(utterance.rate, 3);
