@@ -152,3 +152,54 @@ issue_35:
       verified: metadata
       recheck_after: "2027-01-28"
       finding: "Reuse semantically unpredictable sentences for transcription tests."
+
+tts_server_options:
+  date: "2026-12-29"
+  verdict: "Extend the existing worker, scheduler and voice picker with data-only HTTP profiles. No proxy service or provider SDK."
+  goal: "Add a speech endpoint from Options. Keep current loopback, auto selection, stop, retry and highlighting."
+  search:
+    terms: [browser read aloud openai, custom tts endpoint, /v1/audio/speech, piper http server, speech synthesis gateway, tts custom base url, local tts server, tts openai compatible]
+    sources: [GitHub repositories, code, issues, PRs, SKILL.md, forks, npm, Hacker News, patent-workflow fast]
+    limits: "One candidate metadata lookup returned 404 and was discarded. ecosyste.ms returned 403. Six implementation sources and two provider references returned HTTP 200. Model output supplied no evidence."
+    second_pass: "Voice gateway, read aloud self hosted endpoint and length_scale found telephony gateways, forks and further HTTP clients. No new relevant class for a sentence-at-a-time player."
+  candidates:
+    - name: Read Aloud
+      url: https://raw.githubusercontent.com/Read-Aloud/read-aloud/master/js/tts-engines.js
+      verified: source
+      recheck_after: "2027-03-29"
+      finding: "OpenAI engine maps voice and model to a configurable base and MP3. Borrow manual voice entry. Its engine owns playback and would bypass our grants, seeking and cache."
+    - name: OpenAI Node
+      url: https://raw.githubusercontent.com/openai/openai-node/main/src/resources/audio/speech.ts
+      verified: source
+      recheck_after: "2027-03-29"
+      finding: "Speech.create posts input, voice and model, with optional speed and response_format. Reuse the wire contract. An SDK adds a build dependency for a single POST and cannot handle Piper."
+    - name: Kokoro FastAPI
+      url: https://raw.githubusercontent.com/remsky/Kokoro-FastAPI/master/api/src/routers/openai_compatible.py
+      verified: source
+      recheck_after: "2027-03-29"
+      finding: "The router maps aliases, speed and output formats. Target its OpenAI interface. Its synthesis and streaming writer run on the server."
+    - name: Piper HTTP
+      url: https://raw.githubusercontent.com/OHF-Voice/piper1-gpl/main/src/piper_tts/http_server.py
+      verified: live
+      recheck_after: "2027-03-29"
+      finding: "Piper HTTP 1.9.3 on Windows CPU passed isolated Edge discovery, voice preview, selected sentence decoding and playback start/stop with en_US-lessac-medium. POST /synthesize takes text, voice and length_scale. No bundled runtime needed."
+    - name: LocalAI
+      url: https://raw.githubusercontent.com/mudler/LocalAI/master/core/http/endpoints/localai/tts.go
+      verified: source
+      recheck_after: "2027-03-29"
+      finding: "Gateway exposes /v1/audio/speech. Use an existing deployment via HTTP. Requiring a new local gateway would defeat setup in Options."
+    - name: Phonon
+      url: https://raw.githubusercontent.com/gradium-ai/xn-ptts/main/ptts-openai-server/src/speech.rs
+      verified: source
+      recheck_after: "2027-03-29"
+      finding: "OpenAI routes with explicit rejection of non-unit speed by default. Allow a template omitting speed. This Rust server cannot supply an extension settings UI."
+    - name: ElevenLabs
+      url: https://elevenlabs.io/docs/api-reference/text-to-speech/convert
+      verified: metadata
+      recheck_after: "2027-03-29"
+      finding: "Use an encoded voice path segment, xi-api-key and a JSON model_id. This is a contract example, with no need for a second SDK or player."
+    - name: Google Cloud TTS
+      url: https://cloud.google.com/text-to-speech/docs/reference/rest/v1/text/synthesize
+      verified: metadata
+      recheck_after: "2027-03-29"
+      finding: "POST nested input, voice and audioConfig. Decode audioContent as base64 in memory. Do not follow links to audio supplied by the service."

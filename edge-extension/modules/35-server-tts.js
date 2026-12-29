@@ -73,7 +73,14 @@
             this.scheduledNextSource = null;
         },
 
+        canLookAheadOnServer() {
+            // Legacy loopback scheduling predates the precache toggle. A newly
+            // configured endpoint must never receive future text with it off.
+            return this.CONFIG.SERVER_PRECACHE_MODE || !this.CONFIG.VOICE_URI?.startsWith('server:custom/');
+        },
+
         async scheduleNextSentence(state, nextIndex, currentBufferDuration) {
+            if (!this.canLookAheadOnServer()) return;
             if (this.coordinated?.() || nextIndex >= state.sentences.length) return;
             const context = this.serverAudioContext;
             const current = this.serverCurrentSource;
@@ -82,7 +89,7 @@
             try {
                 const prepared = await this.getOrPrepareServerSentenceAudioElement(state, nextIndex);
                 // A slow fetch can finish after onended already started reactive playback.
-                if (state.playbackSessionId !== this.playbackSessionId || state !== this.serverPlaybackState ||
+                if (!this.canLookAheadOnServer() || state.playbackSessionId !== this.playbackSessionId || state !== this.serverPlaybackState ||
                     current !== this.serverCurrentSource || !prepared?.audioBuffer || !prepared.payload) return;
                 const next = context.createBufferSource();
                 next.buffer = prepared.audioBuffer;

@@ -109,6 +109,22 @@ async function main() {
   calls.at(-1).httpError();
   await assert.rejects(http, /503/);
   expectState(0, 0, 0, 14, 14);
+  // #21 also applies to the new worker-side authorization read. A stalled
+  // sync read must time out without sending text or retaining a slot.
+  sandbox.getProfileFromUrl = () => 'local';
+  let resolveSettings;
+  sandbox.chrome.storage.sync = {get:() => new Promise(resolve => { resolveSettings = resolve; })};
+  const before = calls.length;
+  const stalled = api.synthesizeServerTts({text:'Never send', sourceUrl:'http://localhost/',
+    requestId:'settings', voiceId:'custom/fixture/0'});
+  await flush();
+  expectState(1, 0, 1, 15, 14);
+  [...timers][0]();
+  await assert.rejects(stalled, /aborted/);
+  resolveSettings({settingsByProfile:{local:{voiceUri:'server:custom/fixture/0'}}});
+  await flush();
+  assert.equal(calls.length,before);
+  expectState(0, 0, 0, 15, 15);
 }
 const guard = setTimeout(() => { console.error('FAIL: stalled — slot capacity never recovered (bounded 8000ms)'); process.exit(1); }, 8000);
 Promise.resolve().then(main).then(() => { clearTimeout(guard); console.log('PASS: server synthesis slots'); })

@@ -381,7 +381,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function formatVoiceLabel(voice) {
         const suffix = voice.default ? ' (Default)' : '';
         const sourceSuffix = voice && voice.source === 'server' ? ' [Server]' : '';
-        return `${voice.name} - ${voice.lang}${suffix}${sourceSuffix}`;
+        return `${voice.name}${voice.lang ? ' - ' + voice.lang : ''}${suffix}${sourceSuffix}`;
     }
 
     function getVoicesFromBrowser() {
@@ -438,7 +438,9 @@ document.addEventListener('DOMContentLoaded', () => {
             elements.voiceUri.value = desired;
         }
         if (elements.voiceUri.value !== desired) {
-            elements.voiceUri.value = '';
+            if (desired.startsWith('server:custom/')) {
+                elements.voiceUri.add(new Option('Unavailable server · choose a voice', desired, false, true));
+            } else elements.voiceUri.value = '';
         }
     }
 
@@ -904,6 +906,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!isPlainObject(settings)) return {};
         const filtered = {};
         Object.entries(settings).forEach(([key, value]) => {
+            if (key === 'voiceUri' && typeof value === 'string' && value.startsWith('server:custom/')) return;
             if (!Object.prototype.hasOwnProperty.call(BASE_DEFAULT_SETTINGS, key)) return;
             const defaultValue = BASE_DEFAULT_SETTINGS[key];
             if (key === 'hotkeys') {
@@ -1168,6 +1171,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     row.hidden = !terms.every(term => text.includes(term));
                     if (!row.hidden) ++matches;
                 }
+                // A server preset only makes sense with its endpoint, test and save controls.
+                if (card.id === 'servers' && rows.some(row => !row.hidden)) {
+                    for (const row of rows) row.hidden = false;
+                }
                 for (const group of card.querySelectorAll('.more')) {
                     group.hidden = searching && !rows.some(row => !row.hidden && group.contains(row));
                 }
@@ -1207,10 +1214,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
     setupNavigation();
 
+    let hydration = 0;
     const hydrateVoices = () => {
+        const generation = ++hydration;
         const browserVoices = getVoicesFromBrowser();
         availableBrowserVoices = browserVoices;
         getServerVoices((serverVoices) => {
+            if (generation !== hydration) return;
             const mergedVoices = [...browserVoices, ...(Array.isArray(serverVoices) ? serverVoices : [])];
             if (mergedVoices.length) {
                 updateVoiceSelect(mergedVoices, elements.voiceUri.value || '');
@@ -1226,6 +1236,7 @@ document.addEventListener('DOMContentLoaded', () => {
         };
     }
     chrome.storage.onChanged?.addListener((changes, area) => {
+        if (area === 'local' && changes.ttsServerChange) hydrateVoices();
         if (importing || area !== 'sync' || !changes[SETTINGS_STORAGE_KEY] || drafts.has(currentProfile)) return;
         if (document.activeElement?.matches('input, textarea, select')) return;
         loadProfile(currentProfile);

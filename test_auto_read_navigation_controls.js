@@ -645,6 +645,7 @@ function testServerPlaybackScrollsBeforePreparingWordSpans() {
         },
         playServerSentence() {}
     };
+    loadModule(reader, 'edge-extension/modules/35-server-tts.js');
     loadModule(reader, 'edge-extension/modules/50-text.js');
     loadModule(reader, 'edge-extension/modules/70-auto-read.js');
     reader.stopServerAudioPlayback = () => {};

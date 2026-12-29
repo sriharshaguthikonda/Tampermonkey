@@ -289,7 +289,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function formatVoiceLabel(voice) {
         const suffix = voice.default ? ' (Default)' : '';
         const sourceSuffix = voice && voice.source === 'server' ? ' [Server]' : '';
-        return `${voice.name} - ${voice.lang}${suffix}${sourceSuffix}`;
+        return `${voice.name}${voice.lang ? ' - ' + voice.lang : ''}${suffix}${sourceSuffix}`;
     }
 
     function updateVoiceSelect(voices, selectedVoiceUri = '') {
@@ -321,7 +321,9 @@ document.addEventListener('DOMContentLoaded', () => {
             voiceSelect.value = desired;
         }
         if (voiceSelect.value !== desired) {
-            voiceSelect.value = '';
+            if (desired.startsWith('server:custom/')) {
+                voiceSelect.add(new Option('Unavailable server · choose a voice', desired, false, true));
+            } else voiceSelect.value = '';
         }
     }
 

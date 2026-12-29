@@ -93,7 +93,7 @@
             const serverVoices = Array.isArray(this.serverVoices) ? this.serverVoices : [];
             if (serverVoices.length === 0) return null;
             const matches = serverVoices.filter((voice) =>
-                this.isAvaVoiceCandidate(voice)
+                !voice.configured && this.isAvaVoiceCandidate(voice)
                 && this.isEnglishUsVoiceCandidate(voice)
                 && !this.isMultilingualVoiceCandidate(voice)
             );
@@ -367,7 +367,8 @@
             const speed = Number.isFinite(applied)
                 ? applied + (measuredAva ? '× sent to browser' : '× applied') : 'rate unknown';
             let reason = '';
-            if (server && requested > applied) reason = ' Server limit is 2×.';
+            if (server && applied === null) reason = ' This request uses the server default rate.';
+            else if (server && requested > applied) reason = ' Server limit is 2×.';
             else if (applied < requested && this.fastVoiceFailures?.has(voice?.voiceURI)) reason = ' Reduced after a voice error.';
             else if (Number.isFinite(applied) && applied < requested) reason = applied === 3 ? ' Tested local limit.' : ' Voice stability limit.';
             else if (measuredAva) {

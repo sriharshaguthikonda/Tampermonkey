@@ -354,6 +354,18 @@ input[type=checkbox] { flex: none; width: 16px; height: 16px; margin: 2px 0; }
 .field select, .field input:not([type=range],[type=checkbox]), #ttsp select { width: min(48%, 360px); min-height: 34px; }
 .field input[type=text], #ttsp input[type=time] { color: inherit; background: var(--opt-input-bg); border: 1px solid var(--opt-input-border); padding: 6px; border-radius: 6px; }
 .field textarea { width: 55%; }
+#servers .server-actions { flex-wrap: wrap; justify-content: flex-start; }
+@media (min-width: 761px) {
+    #servers .field:not(.server-actions) { display: grid; grid-template-columns: 1fr minmax(0, 52%); }
+    #servers .field :is(input, textarea, select) { width: 100%; }
+}
+#servers button:disabled { opacity: .55; cursor: default; }
+#servers input, #servers textarea, #servers select { min-width: 0; max-width: 100%; box-sizing: border-box; }
+#servers input { color: inherit; background: var(--opt-input-bg); border: 1px solid var(--opt-input-border); padding: 6px; border-radius: 6px; }
+#servers input:disabled { opacity: .6; }
+#ttsTemplate { font: 13px/1.45 monospace; }
+#ttsResult { overflow-wrap: anywhere; margin-bottom: 8px; }
+#ttsChoose, .field a { color: inherit; text-decoration: underline; }
 #sharedPanel #ttsp { padding: 0; border: 0; margin: 0; font-size: 14px; }
 #ttsp label:not(:has([type=checkbox])) { justify-content: space-between; }
 #ttsp code { white-space: pre-wrap; }

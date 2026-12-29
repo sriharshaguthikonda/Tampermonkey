@@ -41,6 +41,10 @@ Verification:
 
 ## TTS playback: shared reading, streaming and speed
 
+**29 December 2026 · Extension 1.50.** [Add or test a server in Options](edge-extension/README.md#add-a-tts-server-in-options). Eight presets include custom JSON POST. The [plan and checks](docs/plans/tts-server-options.md) cover the local database, explicit per-site selection, existing loopback route and live Piper test. Userscript 3.33 and the Windows helper protocol stay unchanged.
+
+Next, compare affected and working ChatGPT profiles on one build (#19 and #21). Keep the first additional chat adapter (#20) behind that comparison. Use the [Lessac and Zoey trials](docs/Research/tts-speed-ava/backend-matrix.md) to choose matched listening rates for #35. No change to the Ava default or server rate limit.
+
 Start with the [next Z Code implementation plan](docs/plans/tts-zcode-next.md). See the [previous handoff](docs/plans/tts-zcode-handoff.md), [Ava measurements](docs/Research/tts-speed-ava/README.md) and [decision 0002](docs/decisions/0002-ava-speed-ceiling.md).
 
 Status (2026-12-28):

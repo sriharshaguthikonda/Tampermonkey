@@ -1,5 +1,9 @@
 # Z Code work plan for the TTS reader
 
+29 December 2026 · [Server setup, architecture and acceptance](tts-server-options.md) takes priority. The owner confirmed Pastest works. Preserve the local matches. Open issues at intake are #19, #20, #21 and #35.
+
+Extension 1.50 adds [eight server presets including custom JSON POST](../../edge-extension/README.md#add-a-tts-server-in-options). Live Piper HTTP passed isolated Edge testing. The [latest benchmark](../Research/tts-speed-ava/backend-matrix.md) separates native speed from offline tempo changes. Keep the open issues below tied to their original acceptance criteria.
+
 28 December 2026 · Working branch `enhance-tts-functionality` through [ac145ca](https://github.com/sriharshaguthikonda/Tampermonkey/commit/ac145ca) · [Open issues](https://github.com/sriharshaguthikonda/Tampermonkey/issues?q=is%3Aissue+is%3Aopen)
 
 **Seven follow-ups closed.** Extension 1.48, the matching Windows helper and userscript 3.32 passed development and production builds, 26 root scripts, the native host tests and 24 isolated Edge checks. Testing used temporary profiles, synthetic pages, simulated server responses and real browser speech events. The installed helper and profiles were left alone.

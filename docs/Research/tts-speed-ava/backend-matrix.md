@@ -2,7 +2,24 @@
 
 28 December 2026 · [original Edge timing data](README.md) · [selection and release plan](../../plans/tts-2026-12-28.md)
 
-**Keep US Ava Online at 2× for the existing reader.** For a different voice, start with Phonon 31M Zoey. Try Reverb-TTS next for its relationship to OmniVoice, or NeuTTS Mini 1 for word timing. None of the alternative servers below passed a direct compatibility check with this reader's API. No new voice service was activated.
+**Keep US Ava Online at 2×.** The 28 December trials covered the original reader protocol. On 29 December the [Options server editor](../../plans/tts-server-options.md) passed a live Piper HTTP check. The Phonon preset omits speed. Its server contract has fixture coverage only. No persistent voice service was activated.
+
+## 29 December · Windows CPU comparison
+
+Two passages from the Phonon check below. Each duration is in seconds. Each fraction counts exact machine transcripts out of two clips, ignoring case and non-alphanumeric characters.
+
+| Rate requested | Lessac short / names | Lessac matched | Zoey short / names | Zoey matched |
+| --- | --- | --- | --- | --- |
+| 1× | 4.621 / 11.076 | 2/2 | 4.960 / 11.520 | 2/2 |
+| 2× | 3.042 / 7.012 | 1/2 | 2.484 / 5.760 | 2/2 |
+| 2.5× | 2.728 / 6.362 | 2/2 | 1.984 / 4.615 | 0/2 |
+| 3× | 2.519 / 5.805 | 1/2 | 1.662 / 3.845 | 0/2 |
+
+Piper HTTP 1.9.3 synthesized `en_US-lessac-medium` through a temporary loopback server, with `length_scale = 1 / rate`. The table reports median WAV duration from three POSTs per cell. At a requested 3×, the measured speedup over its own baseline was **1.83× and 1.91×**. The isolated Edge test with this same model covered discovery, preview, selection, sentence decoding, source start and stop with muted output.
+
+Phonon 31M Zoey ran once per passage with the Windows x64 ptts 0.10.2 CLI, four CPU threads, English, seed 35, all rewrites and checkpoint `gradium/phonon-31m-en@92741c5b07d085ff840e26fea8ce43110b87852f`. FFmpeg `atempo` produced the faster clips offline. These are playback experiments. The extension sends no speed parameter for Phonon.
+
+Whisper base (openai-whisper 20250625, CPU, English, temperature 0, no previous context, FP32) checked the first clip of each condition. A truncated negative control failed as expected. Equal settings yielded different speaking speeds. These samples cannot rank intelligibility across engines or establish human comprehension. Rates above 2× were tested outside the extension. Keep the existing server guard. For #35 compare listening, clipping, skipped words and pause latency at matched delivered rates before changing defaults.
 
 ## Can the same Microsoft voice go faster?
 

@@ -104,10 +104,11 @@ function joinUint8Chunks(chunks, totalLength) {
     return merged;
 }
 
-function registerServerRequest(requestId, ownerTabId, abortController) {
+function registerServerRequest(requestId, ownerTabId, abortController, voiceId) {
     if (!requestId) return;
     activeServerSynthesisRequests.set(requestId, {
         ownerTabId,
+        voiceId,
         abortController,
         startedAt: Date.now()
     });
@@ -182,7 +183,7 @@ function getPrefetchCache(key) {
 
 async function fetchServerVoices(baseUrl) {
     const endpoint = `${normalizeServerBaseUrl(baseUrl)}/v1/voices`;
-    const response = await fetch(endpoint, { method: 'GET' });
+    const response = await fetch(endpoint, { method: 'GET', signal: AbortSignal.timeout(2500) });
     if (!response.ok) {
         throw new Error(`Server voices request failed (${response.status})`);
     }
@@ -201,7 +202,40 @@ async function fetchServerVoices(baseUrl) {
             source: 'server',
             voiceURI: `server:${id}`
         };
-    }).filter((voice) => Boolean(voice.id));
+    }).filter(voice => voice.id && !voice.id.trim().startsWith(TTSServers.prefix));
+}
+
+// Storage and permission lookups do not accept an AbortSignal. Bound the wait
+// and make the caller check cancellation before it can start a network request.
+async function untilAborted(signal, work) {
+    if (signal.aborted) throw new Error('Synthesis aborted');
+    let abort;
+    const stopped = new Promise((_, reject) => {
+        abort = () => reject(new Error('Synthesis aborted'));
+        signal.addEventListener('abort', abort, {once:true});
+    });
+    try { return await Promise.race([work(), stopped]); }
+    finally { signal.removeEventListener('abort', abort); }
+}
+
+// Resolve an opaque handle only for the profile that explicitly selected it.
+// The message cannot supply a destination, request template or credentials.
+async function synthesizeConfigured(request, voiceId, text, speed, signal) {
+    if (!request.sourceUrl || !text) throw new Error('Missing speech source.');
+    const profile = getProfileFromUrl(request.sourceUrl);
+    const saved = await untilAborted(signal, () => chrome.storage.sync.get(SETTINGS_STORAGE_KEY));
+    if (saved[SETTINGS_STORAGE_KEY]?.[profile]?.voiceUri !== 'server:' + voiceId) {
+        throw new Error('Select this server voice for the current site first.');
+    }
+    const {record, voice} = await untilAborted(signal, () => TTSServers.resolve(voiceId));
+    const started = performance.now();
+    const audio = await untilAborted(signal, () => TTSServers.speak(record, voice, text, speed, signal));
+    if (signal.aborted) throw new Error('Synthesis cancelled');
+    return {
+        pcmBase64: bytesToBase64(audio.bytes), encoded: audio.encoded, sampleRate: audio.sampleRate,
+        audioLength: audio.bytes.length, submittedSpeed: /"\$(speed|lengthScale)"/.test(record.template) ? speed : null,
+        timing: {totalMs: Math.round(performance.now() - started)}
+    };
 }
 
 async function synthesizeServerTts(request) {
@@ -217,44 +251,45 @@ async function synthesizeServerTts(request) {
     const abortController = new AbortController();
     const timeoutId = setTimeout(() => abortController.abort(), SERVER_TTS_TIMEOUT_MS);
     const startedAt = performance.now();
-    registerServerRequest(requestId, ownerTabId, abortController);
+    registerServerRequest(requestId, ownerTabId, abortController, voiceId);
     
-    await acquireSynthesisSlot();  // <--- NEW LINE ADDED HERE
-
-    // Check prefetch cache first (outside try-finally to avoid slot issues)
-    const cacheKey = getPrefetchCacheKey(text, voiceId, speed, baseUrl);
-    const cachedData = getPrefetchCache(cacheKey);
-    if (cachedData) {
-        releaseSynthesisSlot();  // Release slot for cache hit
-        clearTimeout(timeoutId);
-        clearServerRequest(requestId);
-        logServerDebug(debugEnabled, 'synthesis-cache-hit', {
-            requestId,
-            textChars: text.length,
-            cachedAt: cachedData.cachedAt
-        });
-        return {
-            pcmBase64: cachedData.pcmBase64,
-            sampleRate: cachedData.sampleRate,
-            audioLength: cachedData.audioLength,
-            timing: {
-                ...cachedData.timing,
-                cacheHit: true,
-                totalMs: 0 // Instant from cache
-            }
-        };
-    }
-    
-    logServerDebug(debugEnabled, 'synthesis-start', {
-        requestId,
-        ownerTabId,
-        baseUrl,
-        speed,
-        textChars: text.length,
-        activeRequests: activeServerSynthesisRequests.size
-    });
+    await acquireSynthesisSlot();
 
     try {
+        if (abortController.signal.aborted) throw new Error('Synthesis aborted');
+        // Custom servers use only the tab's session cache, never a cross-tab cache.
+        if (voiceId?.startsWith('custom/')) {
+            return await synthesizeConfigured(request, voiceId, text, speed, abortController.signal);
+        }
+        const cacheKey = getPrefetchCacheKey(text, voiceId, speed, baseUrl);
+        const cachedData = getPrefetchCache(cacheKey);
+        if (cachedData) {
+            logServerDebug(debugEnabled, 'synthesis-cache-hit', {
+                requestId,
+                textChars: text.length,
+                cachedAt: cachedData.cachedAt
+            });
+            return {
+                pcmBase64: cachedData.pcmBase64,
+                sampleRate: cachedData.sampleRate,
+                audioLength: cachedData.audioLength,
+                timing: {
+                    ...cachedData.timing,
+                    cacheHit: true,
+                    totalMs: 0 // Instant from cache
+                }
+            };
+        }
+
+        logServerDebug(debugEnabled, 'synthesis-start', {
+            requestId,
+            ownerTabId,
+            baseUrl,
+            speed,
+            textChars: text.length,
+            activeRequests: activeServerSynthesisRequests.size
+        });
+
         const synthesisResult = await fetch(`${baseUrl}/v1/tts`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -360,7 +395,7 @@ async function synthesizeServerTts(request) {
         });
         throw error;
     } finally {
-        releaseSynthesisSlot();    // <-- ADD THIS
+        releaseSynthesisSlot();
         clearTimeout(timeoutId);
         clearServerRequest(requestId);
         logServerDebug(debugEnabled, 'synthesis-clear', {
@@ -602,6 +637,15 @@ function getPlaybackLockSnapshot() {
 // All extension contexts share one sync item. Only this worker merges and
 // writes it, including installation and imports.
 import './profile.js';
+import './server-profiles.js';
+
+chrome.storage.onChanged.addListener((changes, area) => {
+    const removed = changes.ttsServerChange?.newValue?.removed;
+    if (area !== 'local' || !removed) return;
+    for (const [id, entry] of activeServerSynthesisRequests) {
+        if (entry.voiceId?.startsWith('custom/' + removed + '/')) cancelServerRequest(id);
+    }
+});
 const { writeProfiles } = globalThis.__TTSProfile;
 chrome.runtime.onInstalled.addListener(() => {
     writeProfiles(buildMergedProfiles, ok => {
@@ -730,17 +774,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     }
 
     if (request.action === 'getServerVoices') {
-        fetchServerVoices(request.baseUrl)
-            .then((voices) => {
-                sendResponse({ ok: true, voices });
-            })
-            .catch((error) => {
-                sendResponse({
-                    ok: false,
-                    error: error instanceof Error ? error.message : String(error || 'Unknown server error'),
-                    voices: []
-                });
-            });
+        Promise.all([
+            fetchServerVoices(request.baseUrl).catch(() => []),
+            TTSServers.catalog().catch(() => [])
+        ]).then(([legacy, configured]) => sendResponse({ok:true, voices:[...legacy, ...configured]}));
         return true;
     }
 
@@ -756,6 +793,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.action === 'synthesizeServerTts') {
         synthesizeServerTts({
             ...request,
+            sourceUrl: sender.url,
             ownerTabId: getSenderTabId(sender)
         })
             .then((payload) => {
@@ -783,6 +821,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         // Fire-and-forget prefetch - don't wait for response
         synthesizeServerTts({
             ...request,
+            sourceUrl: sender.url,
             ownerTabId: getSenderTabId(sender)
         }).catch((_error) => {
             // Silently ignore prefetch errors - they're best-effort

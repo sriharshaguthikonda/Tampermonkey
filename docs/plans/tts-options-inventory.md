@@ -117,3 +117,7 @@ The independent mode checkbox controls `independentSpeech` locally and defaults 
 | ttsp-quiet | quietEnabled | false | Notifications |
 | ttsp-from | quietFrom | 1320 | Quiet hours |
 | ttsp-until | quietUntil | 420 | Quiet hours |
+
+## Local server editor in 1.50
+
+**TTS servers** manages local connections separately from the site settings above. Each record contains a UUID, display name, URL, discovery path, preset, authentication method and optional key, model, voice IDs, JSON template, response format and PCM rate. The Options page and worker share extension IndexedDB. Only an opaque selection in the existing `voiceUri` field syncs. Transfer files omit local server selections and credentials. Editing a record rotates its ID. [Setup and formats](../../edge-extension/README.md#add-a-tts-server-in-options)

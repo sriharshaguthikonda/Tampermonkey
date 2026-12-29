@@ -351,6 +351,16 @@
         }
 
         chrome.storage.onChanged.addListener((changes, area) => {
+            if (area === 'local' && changes.ttsServerChange) {
+                const removed = changes.ttsServerChange.newValue?.removed;
+                if (removed && TTSReader.CONFIG.VOICE_URI?.startsWith('server:custom/' + removed + '/')) {
+                    TTSReader.stopTTS(false);
+                    TTSReader.showNotification('Server changed. Choose a voice in Options.');
+                }
+                TTSReader.serverVoicesFetchedAt = 0;
+                // Refresh after any older enumeration has settled.
+                Promise.resolve(TTSReader.serverVoicesFetchPromise).then(() => TTSReader.fetchServerVoices(true));
+            }
             if (area !== 'sync') return;
             if (changesDuringLoad) {
                 for (const [key, change] of Object.entries(changes)) {

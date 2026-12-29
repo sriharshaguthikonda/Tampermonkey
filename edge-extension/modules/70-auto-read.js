@@ -491,6 +491,10 @@
         setVoiceUri(voiceUri, silent = false) {
             const nextValue = typeof voiceUri === 'string' ? voiceUri : '';
             if (this.CONFIG.VOICE_URI === nextValue) return;
+            if (this.CONFIG.VOICE_URI?.startsWith('server:custom/') || nextValue.startsWith('server:custom/')) {
+                if (this.ttsActive || this.serverPlaybackState) this.stopTTS(false);
+                this.clearServerSentenceCache();
+            }
             this.CONFIG.VOICE_URI = nextValue;
             if (silent) return;
 
@@ -1467,6 +1471,10 @@
         },
 
         stopServerAudioPlayback() {
+            if (this.singleServerRequest) {
+                this.sendRuntimeMessageAsync({action:'cancelServerTtsRequest', requestId:this.singleServerRequest}).catch(() => {});
+                this.singleServerRequest = null;
+            }
             this.clearServerWordHighlightTimers();
             this.logPlaybackGuardEvent('server-audio-stop', {
                 hasContext: Boolean(this.serverAudioContext),
@@ -1507,6 +1515,14 @@
                 channel[i] = view.getInt16(i * 2, true) / 32768;
             }
             return audioBuffer;
+        },
+
+        async decodeServerAudio(response) {
+            const bytes = this.base64ToUint8Array(response.pcmBase64);
+            if (!response.encoded) return this.createServerAudioBufferFromPcm(bytes, response.sampleRate);
+            const context = this.ensureServerAudioGraph();
+            if (!context) throw new Error('Web Audio unavailable');
+            return context.decodeAudioData(bytes.buffer);
         },
 
         async fetchServerSentenceAudio(state, sentenceIndex, requestId = '') {
@@ -1558,18 +1574,17 @@
                 });
             }
 
-            const pcmBytes = this.base64ToUint8Array(response.pcmBase64);
+            const audioBuffer = await this.decodeServerAudio(response);
             if (state.playbackSessionId !== this.playbackSessionId) {
                 throw new Error('Stale server audio');
             }
-            const audioBuffer = this.createServerAudioBufferFromPcm(pcmBytes, response.sampleRate);
             if (!audioBuffer) {
                 throw new Error('Failed to create server audio buffer');
             }
             return {
                 audioBuffer,
-                requestedRate, safeSpeed,
-                sampleRate: response.sampleRate,
+                requestedRate, safeSpeed: response.submittedSpeed === null ? null : safeSpeed,
+                sampleRate: audioBuffer.sampleRate,
                 audioLength: response.audioLength
             };
         },
@@ -1956,6 +1971,7 @@
         },
 
         _prefetchNextParagraphSentences(currentIndex, sessionId) {
+            if (!this.canLookAheadOnServer()) return;
             const nextIndex = currentIndex + 1;
             if (nextIndex >= this.paragraphsList.length) return;
             if (!this.isParagraphInCurrentAutoReadLoop(nextIndex)) return;
@@ -1978,7 +1994,7 @@
             const maxPrefetch = Math.min(3, sentences.length);
             for (let i = 0; i < maxPrefetch; i++) {
                 setTimeout(() => {
-                    if (this.playbackSessionId !== sessionId) return; // stale, abort
+                    if (this.playbackSessionId !== sessionId || !this.canLookAheadOnServer()) return;
                     this.getOrFetchServerSentenceAudio(nextState, i).catch(() => {});
                 }, i * 150);
             }
@@ -2024,6 +2040,7 @@
                 paragraphIndex: this.currentParagraphIndex
             }, 0);
             let response;
+            this.singleServerRequest = requestId;
             try {
                 response = await this.sendRuntimeMessageAsync({
                     action: 'synthesizeServerTts',
@@ -2042,6 +2059,8 @@
                 this.ttsActive = false;
                 failed();
                 return;
+            } finally {
+                if (this.singleServerRequest === requestId) this.singleServerRequest = null;
             }
 
             if (sessionId !== this.playbackSessionId) return;
@@ -2061,11 +2080,10 @@
                 return;
             }
 
-            const pcmBytes = this.base64ToUint8Array(response.pcmBase64);
+            const audioBuffer = await this.decodeServerAudio(response).catch(() => null);
             if (sessionId !== this.playbackSessionId) {
                 return;
             }
-            const audioBuffer = this.createServerAudioBufferFromPcm(pcmBytes, response.sampleRate);
             const context = this.ensureServerAudioGraph();
             if (!context || !this.serverAudioGainNode || !audioBuffer) {
                 this.ttsActive = false;
@@ -2098,7 +2116,7 @@
                     if (sessionId !== this.playbackSessionId) return;
                     if (this.coordinated?.() && !this.channel.allowed()) return;
                     source.start(0);
-                    this.showPlaybackRate?.(requestedRate, safeSpeed, null, true);
+                    this.showPlaybackRate?.(requestedRate, response.submittedSpeed === null ? null : safeSpeed, null, true);
                     this.channel?.audio('start','server');
                 })
                 .catch(() => {

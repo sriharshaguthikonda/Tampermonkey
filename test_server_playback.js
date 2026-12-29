@@ -185,6 +185,14 @@ async function nextParagraph() {
         buildServerSentencePlan:()=>sentences,
         fetchServerSentenceAudio:async()=>{calls++; return {audioBuffer:{name:'Next.'}};}
     });
+    r.CONFIG.VOICE_URI='server:custom/fixture/0';
+    r.CONFIG.SERVER_PRECACHE_MODE=false;
+    r.serverCurrentSource={};
+    await r.scheduleNextSentence(state,1,1);
+    r._prefetchNextParagraphSentences(0,1);
+    await new Promise(resolve=>setTimeout(resolve,10));
+    assert.equal(calls,0,'no configured-server lookahead without precache');
+    r.CONFIG.SERVER_PRECACHE_MODE=true;
     r._prefetchNextParagraphSentences(0,1);
     await new Promise(resolve=>setTimeout(resolve,10));
     assert.equal(calls,1);

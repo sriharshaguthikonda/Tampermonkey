@@ -2,6 +2,40 @@
 
 An Edge extension that converts ChatGPT conversations into speech with highlighting and navigation controls. This is a port of the Tampermonkey script to a full-fledged Edge extension.
 
+## Add a TTS server in Options
+
+1. Open **Options → TTS servers → Add a server**. Choose a preset and give the server a recognizable name.
+2. Paste the speech URL. A preset also accepts the server origin and fills in its usual path. For a reverse proxy with a path prefix, enter the complete URL and adjust the voice list path.
+3. Choose authentication if needed. Check the destination before granting access. **Load voices** replaces the list with the server's IDs. If discovery is unavailable, enter one voice ID per line.
+4. **Test voice** plays a fixed sample with the first ID without saving. **Save server** stores the connection. Cloud providers may charge for tests and reading.
+5. Pick the site profile you want. Under **Voice & audio → Voice**, choose the server and voice, then save the site settings. Repeat for other profiles as needed. Check automatic reading and **Server precache** before sending page text. Turn precache off to send each sentence only when it is needed.
+
+| Preset | Expected speech endpoint | Setup tip |
+| --- | --- | --- |
+| OpenAI compatible, Kokoro FastAPI | `/v1/audio/speech` | Set the deployed model and voice. Some servers have no voice list. Change `response_format` if WAV is unavailable. |
+| Piper HTTP | `/synthesize` | Use the server origin, for example `http://127.0.0.1:5000`, and load installed voices from `/voices`. |
+| Phonon | `/v1/audio/speech` | Uses a fixed rate and omits the speed field. |
+| ElevenLabs | `/v1/text-to-speech/$voice` | Enter the provider's voice ID and use the xi-api-key header. |
+| Google Cloud TTS | `/v1/text:synthesize` | Supply a current bearer token. The example uses US English. Match the language code to your voice. Tokens are not renewed automatically. |
+| Reader PCM | `/v1/tts` | For additional servers speaking the original mono PCM protocol. Existing loopback voices still work without setup. |
+| Custom JSON POST | Full speech URL | Match the JSON keys and response format to the server's documentation. |
+
+Use **Advanced request and audio settings** below the save button to adjust a preset. For example, a custom endpoint could accept this body.
+
+```json
+{
+  "message": "$text",
+  "speaker": "$voice",
+  "options": { "rate": "$speed" }
+}
+```
+
+Use placeholders as complete quoted values. `$text` is required. `$voice` and `$model` insert strings. `$speed` and its reciprocal `$lengthScale` insert numbers. The reader requests between 0.5× and 2× when a rate field is present. Only `$voice` can also occupy a whole URL path segment. Use a complete browser-decodable file such as WAV or MP3, signed 16-bit little-endian mono PCM at 8–96 kHz, or JSON with a file encoded as base64 under `audioContent` or `audio`. Streaming sockets, audio download links, multipart requests and provider-specific signing need an HTTP adapter.
+
+**Privacy and troubleshooting.** The extension uses HTTPS or local HTTP on `127.0.0.1` or `localhost`. It asks for optional HTTPS access by hostname. Speech goes to the saved endpoint only. Redirects, credentials in URLs and query strings are rejected. Keep secrets in the key field. Servers and keys are stored unencrypted in this browser profile's extension database and excluded from settings exports. The site preference can sync an opaque voice ID. Another browser without that record shows an unavailable voice. Editing or deleting a server invalidates its old selections. Select a new voice in each affected site profile. To revoke a browser host permission, use the extension's site access controls.
+
+If a test times out, warm up the model and retry. The limit is 12 seconds and 12 MiB per speech response. If a test works but reading fails, check that the intended site profile has the saved voice. [Design and verification](../docs/plans/tts-server-options.md)
+
 ## Features
 
 - **Text-to-Speech**: Converts ChatGPT responses to natural-sounding speech

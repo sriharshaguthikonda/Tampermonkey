@@ -996,7 +996,7 @@ async function optionsNavigation(a) {
     await checkScheme('light');
     await snap('settings-light');
     const links = ui.locator('#toc a');
-    assert.equal(await links.count(),9);
+    assert.equal(await links.count(),10);
     const anchors = await links.evaluateAll(items => items.map(item => item.hash));
     const heading = async hash => ui.waitForFunction(hash => {
         const header = document.querySelector('.page-header').getBoundingClientRect();
@@ -1007,7 +1007,7 @@ async function optionsNavigation(a) {
     for (const hash of anchors) {
         await ui.locator('#toc a[href="'+hash+'"]').click();
         await heading(hash);
-        assert.equal(await ui.locator('section.card:visible').count(),9);
+        assert.equal(await ui.locator('section.card:visible').count(),10);
     }
     for (const hash of anchors.slice().reverse()) {
         await ui.evaluate(hash => document.querySelector(hash).scrollIntoView(),hash);
@@ -1029,6 +1029,8 @@ async function optionsNavigation(a) {
         await search.fill(term);
         await ui.locator('#'+id).waitFor({state:'visible'});
     }
+    await search.fill('Kokoro');
+    for (const id of ['#ttsPreset','#ttsUrl','#ttsTest','#ttsSave']) assert(await ui.locator(id).isVisible());
     await search.fill('not-a-setting-zz');
     await ui.locator('#noResults button').click();
     assert(await search.evaluate(el => el === document.activeElement));
@@ -1040,7 +1042,7 @@ async function optionsNavigation(a) {
     await search.fill('speed');
     await search.press('Escape');
     assert.equal(await search.inputValue(),'');
-    assert.equal(await ui.locator('section.card:visible').count(),9);
+    assert.equal(await ui.locator('section.card:visible').count(),10);
     await ui.click('[data-theme="system"]');
     await checkScheme('light');
     const toggle = ui.locator('#readReferences');

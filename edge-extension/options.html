@@ -38,6 +38,7 @@
             <h2>Settings</h2>
             <a href="#reading" class="reading"><span class="symbol" aria-hidden="true">🎧</span>Reading &amp; playback</a>
             <a href="#audio" class="audio"><span class="symbol" aria-hidden="true">🔊</span>Voice &amp; audio</a>
+            <a href="#servers" class="audio"><span class="symbol" aria-hidden="true">🌐</span>TTS servers</a>
             <a href="#shared" class="shared"><span class="symbol" aria-hidden="true">🖥️</span>Shared reading</a>
             <a href="#highlight" class="highlight"><span class="symbol" aria-hidden="true">🖍️</span>Highlight &amp; scroll</a>
             <a href="#appearance" class="appearance"><span class="symbol" aria-hidden="true">🪟</span>Overlay &amp; appearance</a>
@@ -120,7 +121,7 @@
             <section class="card audio" id="audio">
                 <h2 tabindex="-1"><span class="symbol" aria-hidden="true">🔊</span>Voice &amp; audio</h2>
                 <div class="field" data-aliases="speaker language narration accent backend">
-                    <label for="voiceUri">Voice<small>Choose a browser voice or a connected server voice.</small></label>
+                    <label for="voiceUri">Voice<small>Choose a browser voice or <a href="#servers">add a TTS server</a>. Selecting a server sends read text to it for this site profile.</small></label>
                     <select id="voiceUri">
                         <option value="">Auto voice</option>
                     </select>
@@ -144,6 +145,61 @@
                         <button class="button secondary emoji-voice-add" id="addEmojiVoiceMapping" type="button">Add emoji rule</button>
                         <p class="note">Matches a leading emoji like 👨‍⚕️ or 🧑. These rules use browser voices only; server voice mode still uses the global server voice.</p>
                     </div>
+                </div>
+            </section>
+            <section class="card audio" id="servers">
+                <h2 tabindex="-1"><span class="symbol" aria-hidden="true">🌐</span>TTS servers</h2>
+                <p class="note">Servers and keys stay in this browser profile. Test sends only a sample. Choose a saved voice under Voice &amp; audio to send reading text, including automatic reading and precache, to that server.</p>
+                <div class="field" data-aliases="add edit delete endpoint connections">
+                    <label for="ttsConnection">Saved server</label>
+                    <select id="ttsConnection"><option value="">Add a server…</option></select>
+                </div>
+                <div class="field"><label for="ttsPreset">Preset</label>
+                    <select id="ttsPreset">
+                        <option value="openai">OpenAI compatible</option>
+                        <option value="kokoro">Kokoro FastAPI</option>
+                        <option value="piper">Piper HTTP</option>
+                        <option value="phonon">Phonon (fixed rate)</option>
+                        <option value="eleven">ElevenLabs</option>
+                        <option value="google">Google Cloud TTS (US English)</option>
+                        <option value="reader">Reader PCM</option>
+                        <option value="custom">Custom JSON POST</option>
+                    </select>
+                </div>
+                <div class="field"><label for="ttsName">Server name</label>
+                    <input id="ttsName" type="text" maxlength="64" placeholder="Studio"/></div>
+                <div class="field" data-aliases="base host address endpoint">
+                    <label for="ttsUrl">Speech URL<small>Paste the full endpoint or a server origin for a preset. Use HTTPS or local HTTP. A path segment can be $voice.</small></label>
+                    <input type="url" id="ttsUrl" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:8880/v1/audio/speech"/>
+                </div>
+                <div class="field"><label for="ttsAuth">Authentication</label>
+                    <select id="ttsAuth">
+                        <option value="none">None</option><option value="bearer">Bearer token</option>
+                        <option>x-api-key</option><option>xi-api-key</option><option>api-key</option>
+                    </select>
+                </div>
+                <div class="field"><label for="ttsKey">API key<small>Stored locally, unencrypted. Changing the endpoint requires a new entry.</small></label>
+                    <input type="password" id="ttsKey" autocomplete="new-password" maxlength="2048" disabled/></div>
+                <div class="field"><label for="ttsModel">Model ID</label><input type="text" id="ttsModel" maxlength="256" spellcheck="false"/></div>
+                <div class="field"><label for="ttsList">Voice list path<small>Optional GET on the same server. You can type IDs below instead.</small></label>
+                    <input type="text" id="ttsList" placeholder="/v1/audio/voices" spellcheck="false"/></div>
+                <div class="field"><label for="ttsVoices">Voice IDs<small>One per line. Test uses the first. Load voices replaces this list.</small></label>
+                    <textarea id="ttsVoices" rows="3" spellcheck="false"></textarea></div>
+                <div class="field server-actions" data-aliases="connect discover preview endpoint remove">
+                    <button type="button" class="button secondary" id="ttsDiscover">Load voices</button>
+                    <button type="button" class="button secondary" id="ttsTest">Test voice</button>
+                    <button type="button" class="button primary" id="ttsSave">Save server</button>
+                    <button type="button" class="button secondary" id="ttsDelete" disabled>Delete server</button>
+                </div>
+                <p id="ttsResult" role="status" class="note"></p>
+                <a href="#audio" id="ttsChoose">Choose a voice for this site profile</a>
+                <div class="more">
+                    <h3>Advanced request and audio settings</h3>
+                    <div class="field"><label for="ttsTemplate">JSON request body<small>Use quoted values "$text", "$voice", "$model", "$speed" or "$lengthScale" (inverse speed). Omit speed for fixed-rate models.</small></label>
+                        <textarea id="ttsTemplate" rows="7" maxlength="8192" spellcheck="false"></textarea></div>
+                    <div class="field"><label for="ttsFormat">Response audio</label>
+                        <select id="ttsFormat"><option value="audio">Audio file (WAV, MP3, …)</option><option value="pcm">Raw PCM 16-bit mono, little-endian</option><option value="json">JSON with base64 audioContent or audio</option></select></div>
+                    <div class="field"><label for="ttsRate">PCM sample rate (Hz)</label><input id="ttsRate" type="number" min="8000" max="96000" value="24000" disabled/></div>
                 </div>
             </section>
             <section class="card shared" id="shared">
@@ -322,6 +378,8 @@
     </div>
 
     <script src="profile.js"></script>
+    <script src="server-profiles.js"></script>
+    <script src="server-options.js"></script>
     <script src="options.js"></script>
     <script src="panel.js"></script>
 </body>
