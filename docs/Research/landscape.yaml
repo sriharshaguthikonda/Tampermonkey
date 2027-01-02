@@ -203,3 +203,124 @@ tts_server_options:
       verified: metadata
       recheck_after: "2027-03-29"
       finding: "POST nested input, voice and audioConfig. Decode audioContent as base64 in memory. Do not follow links to audio supplied by the service."
+
+candidates:
+  - id: audio-cpp-reverb-099
+    url: https://raw.githubusercontent.com/0xShug0/audio.cpp/v0.9.9/src/community_models/reverb/session.cpp
+    http_status: 200
+    licence: Apache-2.0 code, CC BY-NC 4.0 Reverb weights, separate Higgs Audio 2 Community License for the tokenizer
+    verified: source
+    evidence: Validates the preset or reference transcript and caches the reference in memory. Test Windows package support first.
+    last_checked: 2027-01-02
+    recheck_after: 2027-02-01
+  - id: llama-cpp-reverb-130
+    url: https://raw.githubusercontent.com/ggml-org/llama.cpp/v1.3.0/tools/server/server-context.cpp
+    http_status: 200
+    licence: MIT code, CC BY-NC 4.0 Reverb weights
+    verified: source
+    evidence: WAV speech endpoint plus preset IDs in props. Use its matching projector.
+    last_checked: 2027-01-02
+    recheck_after: 2027-02-01
+  - id: lm-studio-0432
+    url: https://lmstudio.ai/docs/developer/openai-compat
+    http_status: 200
+    licence: Proprietary desktop application
+    verified: live
+    evidence: Local speech POST and voices GET returned the same unexpected endpoint error as an invalid route. HTTP 200 alone gives a false positive.
+    last_checked: 2027-01-02
+    recheck_after: 2027-02-01
+  - id: reverb-python
+    url: https://raw.githubusercontent.com/software-mansion-labs/Reverb-TTS/2c72a7f9e9b7e8c9540d8823c7a8ef8833fd8346/reverb_tts/tts.py
+    http_status: 200
+    licence: Apache-2.0 code, CC BY-NC 4.0 weights, separate Higgs Audio 2 Community License for the tokenizer
+    verified: source
+    evidence: Stores reference tokens and transcript in an engine-specific NPZ. No C++ import established.
+    last_checked: 2027-01-02
+    recheck_after: 2027-02-01
+  - id: omnivoice-cpp
+    url: https://raw.githubusercontent.com/ServeurpersoCom/omnivoice.cpp/master/src/tts-server.h
+    http_status: 200
+    licence: MIT code, CC BY-NC weights
+    verified: source
+    evidence: Named speaker registration, listing and deletion. Check rate handling and persistence before comparison.
+    last_checked: 2027-01-02
+    recheck_after: 2027-02-01
+  - id: pocket-tts
+    url: https://raw.githubusercontent.com/kyutai-labs/pocket-tts/04646ed0edc57442c3b5bb1d3465c4b8e9e31d17/pocket_tts/main.py
+    http_status: 200
+    licence: MIT code, gated CC BY 4.0 cloning weights with access conditions
+    verified: source
+    evidence: Native server uses form fields. Voice state can be exported for compatible weights.
+    last_checked: 2027-01-02
+    recheck_after: 2027-02-01
+  - id: zipvoice
+    url: https://github.com/k2-fsa/ZipVoice
+    http_status: 200
+    licence: Apache-2.0 code, CC BY-NC weights
+    verified: metadata
+    evidence: Audio and transcript on a CPU-capable runtime. Referenced in CloneTTS documentation.
+    last_checked: 2027-01-02
+    recheck_after: 2027-02-01
+  - id: kokoro-pipeline
+    url: https://raw.githubusercontent.com/hexgrad/kokoro/dfb907a02bba8152ca444717ca5d78747ccb4bec/kokoro/pipeline.py
+    http_status: 200
+    licence: Apache-2.0
+    verified: source
+    evidence: Voice packs are indexed by phoneme length. Preserve the speed baseline and separately authorized source materials.
+    last_checked: 2027-01-02
+    recheck_after: 2027-02-01
+  - id: qwen3-tts-base-06b
+    url: https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base
+    http_status: 200
+    licence: Apache-2.0
+    verified: metadata
+    evidence: Short-reference Base model. Compare rate control and resource use on the target machine.
+    last_checked: 2027-01-02
+    recheck_after: 2027-02-01
+
+gate_runs:
+  - project: github.com/sriharshaguthikonda/Tampermonkey
+    capability: reverb-tts
+    scope: windows-reader-v1
+    verdict: DEFER
+    date: 2027-01-02
+    recheck_after: 2027-02-01
+    question: Does Reverb require a new provider in the Windows reader?
+    answer: Try audio.cpp with the existing Edge profile first. Verify real site reading, restart and cancellation before proposing changes or a userscript port.
+    paths:
+      - edge-extension/server-profiles.js
+      - edge-extension/server-options.js
+      - edge-extension/background.js
+      - edge-extension/modules/35-server-tts.js
+      - edge-extension/modules/40-voice.js
+      - test_server_profiles.js
+      - test_server_playback.js
+      - test_server_slots.js
+      - native-host/test-server-options.cjs
+      - Tampermonkey_scripts/ChatGPT Universal TTS Reader with Precision Navigation & Highlighting.js
+    surfaces: [github-repos, github-code, github-issues, github-prs, forks, npm, pypi, crates.io, mcp-registry, hacker-news, patent-workflow, vendor-docs]
+    vocabulary: [Reverb TTS, GGUF speech server, OpenAI audio speech, read aloud, LM Studio]
+    saturated: true
+    new_classes_in_last_round: none
+    citations_discarded_non_200: 2
+    candidates: [audio-cpp-reverb-099, llama-cpp-reverb-130, lm-studio-0432, reverb-python, omnivoice-cpp, pocket-tts]
+    evidence: docs/Research/tts-speed-ava/reverb.md
+  - project: github.com/sriharshaguthikonda/Tampermonkey
+    capability: tts-voice-match
+    scope: local-reference-v1
+    verdict: DEFER
+    date: 2027-01-02
+    recheck_after: 2027-02-01
+    question: Can a reusable local reference give acceptable Ava-like speech without another training run?
+    answer: Compare an authorized reference against the original voice by ear. No Ava cloning permission or local similarity result has been established.
+    paths:
+      - docs/Research/tts-speed-ava/reverb.md
+      - docs/Research/tts-speed-ava/backend-matrix.md
+      - docs/plans/tts-reverb.md
+    surfaces: [github-repos, github-code, github-issues, github-prs, forks, npm, pypi, crates.io, mcp-registry, hacker-news, patent-workflow, vendor-docs]
+    vocabulary: [zero-shot voice cloning, speaker prompt caching, voice library, ZipVoice, voice export]
+    saturated: true
+    new_classes_in_last_round: none
+    citations_discarded_non_200: 2
+    candidates: [reverb-python, audio-cpp-reverb-099, omnivoice-cpp, pocket-tts, zipvoice, kokoro-pipeline, qwen3-tts-base-06b]
+    evidence: docs/Research/tts-speed-ava/reverb.md

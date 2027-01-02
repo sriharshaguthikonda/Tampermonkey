@@ -1,5 +1,7 @@
 # Z Code work plan for the TTS reader
 
+2 January 2027 · [Reverb and Ava trial plan](tts-reverb.md) and [prior art](../Research/tts-speed-ava/reverb.md). Both implementation decisions are deferred. Preserve the existing Ava path and the separate listening work for #35.
+
 29 December 2026 · [Server setup, architecture and acceptance](tts-server-options.md) takes priority. The owner confirmed Pastest works. Preserve the local matches. Open issues at intake are #19, #20, #21 and #35.
 
 Extension 1.50 adds [eight server presets including custom JSON POST](../../edge-extension/README.md#add-a-tts-server-in-options). Live Piper HTTP passed isolated Edge testing. The [latest benchmark](../Research/tts-speed-ava/backend-matrix.md) separates native speed from offline tempo changes. Keep the open issues below tied to their original acceptance criteria.
