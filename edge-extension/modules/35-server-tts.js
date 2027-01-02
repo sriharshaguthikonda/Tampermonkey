@@ -30,10 +30,12 @@
         },
 
         isServerAudioPlaybackAvailable() {
-            return Boolean(this.serverAudioContext && (this.serverCurrentSource || this.scheduledNextSource));
+            return Boolean(this.serverReverbAudio ||
+                (this.serverAudioContext && (this.serverCurrentSource || this.scheduledNextSource)));
         },
 
         isServerAudioPlaying() {
+            if (this.serverReverbAudio) return !this.serverReverbAudio.element.paused;
             return Boolean(
                 this.serverAudioContext &&
                 (this.serverCurrentSource || this.scheduledNextSource) &&
@@ -42,6 +44,7 @@
         },
 
         isServerAudioPaused() {
+            if (this.serverReverbAudio) return this.serverReverbAudio.element.paused;
             return Boolean(
                 this.serverAudioContext &&
                 (this.serverCurrentSource || this.scheduledNextSource) &&
@@ -50,6 +53,17 @@
         },
 
         stopCurrentServerSource() {
+            const media = this.serverReverbAudio;
+            if (media) {
+                this.serverReverbAudio = null;
+                const { element } = media;
+                if (media.frame != null) cancelAnimationFrame(media.frame);
+                element.onended = element.onerror = element.onplaying = element.ontimeupdate = null;
+                element.pause();
+                element.removeAttribute('src');
+                element.load();
+                URL.revokeObjectURL(media.url);
+            }
             if (!this.serverCurrentSource) return;
             try {
                 this.serverCurrentSource.onended = null;
@@ -77,6 +91,85 @@
             // Legacy loopback scheduling predates the precache toggle. A newly
             // configured endpoint must never receive future text with it off.
             return this.CONFIG.SERVER_PRECACHE_MODE || !this.CONFIG.VOICE_URI?.startsWith('server:custom/');
+        },
+
+        deferServerLookahead() {
+            const uri = this.CONFIG.VOICE_URI;
+            if (!uri?.startsWith('server:custom/')) return false;
+            const selected = this.serverVoices?.find(voice => voice.voiceURI === uri);
+            // A saved voice can be selected before the catalog arrives.
+            return !selected || selected.reverb === true;
+        },
+
+        isReverbServerResponse(response) {
+            return response.reverb === true && response.encoded === true && response.submittedSpeed === 1;
+        },
+
+        async playReverbServerAudio(wav, { current, started, ended, failed, sentence }) {
+            if (this.coordinated?.() && !this.channel.allowed()) return;
+            const element = new Audio();
+            const requestedRate = Number(this.CONFIG.SPEECH_RATE);
+            const appliedRate = Number.isFinite(requestedRate) ? Math.max(0.5, Math.min(2.25, requestedRate)) : 1;
+            element.defaultPlaybackRate = appliedRate;
+            element.playbackRate = appliedRate;
+            element.preservesPitch = true;
+            element.volume = this.getSpeechVolume();
+            const url = URL.createObjectURL(wav);
+            const media = { element, url, frame: null, started: false, pauseRequested: false };
+            this.serverReverbAudio = media;
+            const active = () => current() && this.serverReverbAudio === media;
+            const finish = callback => {
+                if (this.serverReverbAudio !== media) return;
+                this.stopCurrentServerSource();
+                if (current()) callback();
+            };
+            element.onended = () => finish(ended);
+            element.onerror = () => finish(failed);
+
+            let highlightFrame;
+            if (sentence) {
+                const words = Array.from(sentence.text.matchAll(/\S+/g), match => match.index);
+                let wordIndex = -1;
+                const updateWord = () => {
+                    if (!active() || element.paused || !Number.isFinite(element.duration) || !element.duration || !words.length) return;
+                    const position = sentence.text.length * element.currentTime / element.duration;
+                    let next = Math.max(0, wordIndex);
+                    while (next + 1 < words.length && words[next + 1] <= position) next++;
+                    if (next === wordIndex) return;
+                    wordIndex = next;
+                    const offset = sentence.startOffset + words[next];
+                    if (this.coordinated?.()) this.channel.wordOffset = offset;
+                    this.highlightWordByCharIndex(offset);
+                };
+                highlightFrame = () => {
+                    media.frame = null;
+                    if (!active() || element.paused) return;
+                    updateWord();
+                    media.frame = requestAnimationFrame(highlightFrame);
+                };
+                element.ontimeupdate = updateWord;
+            }
+
+            element.onplaying = () => {
+                if (!active() || element.paused) return;
+                if (highlightFrame && media.frame == null) highlightFrame();
+                if (media.started) return;
+                media.started = true;
+                const limit = requestedRate > appliedRate ? ' Playback limit is 2.25×.' : '';
+                this.lastRateLabel = `Reverb · ${requestedRate}× requested · ${element.playbackRate}× playback · 1× synthesis.` +
+                    (sentence ? ' Word timing is estimated.' : '') + limit;
+                const info = globalThis.document?.getElementById?.('tts-rate-info');
+                if (info) info.textContent = this.lastRateLabel;
+                started();
+            };
+            try {
+                element.src = url;
+                await element.play();
+            } catch (error) {
+                if (this.serverReverbAudio !== media || (error.name === 'AbortError' && media.pauseRequested)) return;
+                this.stopCurrentServerSource();
+                if (current()) throw error;
+            }
         },
 
         async scheduleNextSentence(state, nextIndex, currentBufferDuration) {
@@ -171,6 +264,13 @@
         },
 
         async pauseServerAudioPlayback() {
+            const media = this.serverReverbAudio;
+            if (media) {
+                if (media.element.paused) return false;
+                media.pauseRequested = true;
+                media.element.pause();
+                return true;
+            }
             if (!this.serverAudioContext) return false;
             if (this.serverAudioContext.state !== 'running') return false;
             try {
@@ -182,6 +282,18 @@
         },
 
         async resumeServerAudioPlayback() {
+            const media = this.serverReverbAudio;
+            if (media) {
+                try {
+                    await media.element.play();
+                    if (this.serverReverbAudio !== media || media.element.paused) return false;
+                    media.pauseRequested = false;
+                    return true;
+                } catch (_error) {
+                    if (this.serverReverbAudio === media && !media.started) media.element.onerror?.();
+                    return false;
+                }
+            }
             if (!this.serverAudioContext) return false;
             if (this.serverAudioContext.state === 'running') return true;
             try {

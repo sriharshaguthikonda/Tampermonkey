@@ -91,6 +91,7 @@
             if (this.serverAudioGainNode) {
                 this.serverAudioGainNode.gain.value = this.getSpeechVolume();
             }
+            if (this.serverReverbAudio) this.serverReverbAudio.element.volume = this.getSpeechVolume();
             if (!silent) {
                 this.showNotification(`Volume boost ${this.CONFIG.VOLUME_BOOST_ENABLED ? 'on' : 'off'}`);
             }
@@ -105,6 +106,7 @@
             if (this.serverAudioGainNode) {
                 this.serverAudioGainNode.gain.value = this.getSpeechVolume();
             }
+            if (this.serverReverbAudio) this.serverReverbAudio.element.volume = this.getSpeechVolume();
             if (!silent) {
                 this.showNotification(`Volume boost ${clamped.toFixed(1)}x`);
             }

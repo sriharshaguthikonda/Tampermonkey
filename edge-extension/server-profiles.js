@@ -8,6 +8,11 @@
             path: '/v1/audio/speech', list: '/v1/audio/voices', model: 'tts-1', voice: 'alloy',
             body: { model: '$model', input: '$text', voice: '$voice', speed: '$speed', response_format: 'wav' }
         },
+        reverb: {
+            defaultUrl: 'http://127.0.0.1:17864/v1/audio/speech', path: '/v1/audio/speech', list: '',
+            model: 'reverb', voice: 'en_female_narrator\nen_male_narrator_1',
+            body: { model: '$model', input: '$text', voice: '$voice', speed: 1, response_format: 'wav' }
+        },
         kokoro: {
             path: '/v1/audio/speech', list: '/v1/audio/voices', model: 'kokoro', voice: 'af_heart',
             body: { model: '$model', input: '$text', voice: '$voice', speed: '$speed', response_format: 'wav' }
@@ -93,6 +98,10 @@
     function validate(record, discovery = false) {
         const url = new URL(endpoint(record.url));
         check(Object.hasOwn(presets, record.preset), 'Choose a preset.');
+        if (record.preset === 'reverb') {
+            check(url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname) && record.auth === 'none' && !record.key,
+                'Reverb requires local HTTP without credentials.');
+        }
         if (record.list) {
             check(record.list.startsWith('/') && new URL(endpoint(url.origin + record.list)).origin === url.origin,
                 'Enter a voice path starting with / on the same server.');
@@ -111,7 +120,9 @@
         check(['audio', 'pcm', 'json'].includes(record.format), 'Choose the returned audio format.');
         if (record.format === 'pcm') check(Number.isInteger(record.rate) && record.rate >= 8000 && record.rate <= 96000,
             'PCM sample rate must be 8000 to 96000 Hz.');
-        body(record.template, { text: 'Test', voice: record.voices[0], model: record.model, speed: 1 });
+        const sample = body(record.template, { text: 'Test', voice: record.voices[0], model: record.model, speed: 1 });
+        if (record.preset === 'reverb') check(sample.speed === 1 && !record.template.includes('"$speed"') && sample.response_format === 'wav' && record.format === 'audio',
+            'Reverb requires speed 1 and WAV audio.');
     }
 
     // One transaction per operation. Replacing a server rotates its id, invalidating stale voice handles.
@@ -144,7 +155,8 @@
         return (await records()).flatMap(server => server.voices.map((voice, index) => {
             const id = prefix + server.id + '/' + index;
             return { id, voiceURI: 'server:' + id, name: server.name + ' · ' + voice,
-                lang: '', source: 'server', configured: true, default: false };
+                lang: '', source: 'server', configured: true, default: false,
+                ...(server.preset === 'reverb' ? {reverb:true} : {}) };
         }));
     }
 

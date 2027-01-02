@@ -157,6 +157,7 @@
                 <div class="field"><label for="ttsPreset">Preset</label>
                     <select id="ttsPreset">
                         <option value="openai">OpenAI compatible</option>
+                        <option value="reverb">Reverb (local)</option>
                         <option value="kokoro">Kokoro FastAPI</option>
                         <option value="piper">Piper HTTP</option>
                         <option value="phonon">Phonon (fixed rate)</option>
@@ -165,6 +166,16 @@
                         <option value="reader">Reader PCM</option>
                         <option value="custom">Custom JSON POST</option>
                     </select>
+                </div>
+                <div id="ttsReverbSettings" hidden>
+                    <h3>Reverb startup and memory</h3>
+                    <p class="note">The first speech request loads the model. After an idle period, the server releases the model and stays ready for the next request. These choices are saved locally. Restart the server with the command below to apply them.</p>
+                    <div class="field"><label for="ttsReverbIdle">Unload model after idle</label><select id="ttsReverbIdle"><option value="1">1 minute</option><option value="5">5 minutes</option><option value="10" selected>10 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option><option value="0">Keep loaded</option></select></div>
+                    <div class="field"><label for="ttsReverbThreads">CPU threads</label><select id="ttsReverbThreads"><option>4</option><option>8</option><option>12</option><option selected>16</option></select></div>
+                    <div class="field"><label><input type="checkbox" id="ttsReverbOrigins"/><span>Allow ChatGPT origins for the userscript</span></label></div>
+                    <div class="field"><label for="ttsReverbCommand">PowerShell command<small>Run from the repository root. Include -Install the first time.</small></label><textarea rows="3" id="ttsReverbCommand" spellcheck="false" readonly></textarea></div>
+                    <button type="button" class="button secondary" id="ttsReverbCheck">Check model on port 17864</button>
+                    <p id="ttsReverbStatus" role="status" class="note"></p>
                 </div>
                 <div class="field"><label for="ttsName">Server name</label>
                     <input id="ttsName" type="text" maxlength="64" placeholder="Studio"/></div>

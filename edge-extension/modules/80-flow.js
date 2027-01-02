@@ -132,16 +132,18 @@
             if (this.serverRetry && !this.continuousReadingActive) return this.retryServerSentence();
             if (this.isServerAudioPlaybackAvailable()) {
                 const context = this.serverAudioContext;
+                const media = this.serverReverbAudio;
+                const current = () => context === this.serverAudioContext && media === this.serverReverbAudio;
                 if (this.isPaused) {
                     this.resumeServerAudioPlayback().then((resumed) => {
-                        if (!resumed || context !== this.serverAudioContext) return;
+                        if (!resumed || !current()) return;
                         this.isPaused = false;
                         this.ttsActive = true;
                         this.showNotification('Resumed');
                     }).catch(() => {});
                 } else {
                     this.pauseServerAudioPlayback().then((paused) => {
-                        if (!paused || context !== this.serverAudioContext) return;
+                        if (!paused || !current()) return;
                         this.isPaused = true;
                         this.ttsActive = false;
                         this.clearServerWordHighlightTimers();

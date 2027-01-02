@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         *** ChatGPT Universal TTS Reader with Precision Navigation & Highlighting (Ignore Content Root)
 // @namespace    http://tampermonkey.net/
-// @version      3.33
+// @version      3.34
 // @description  TTS reader skips designated UI elements under #content-root
 // @author       Your Name (updated by AI)
 // @run-at       document-start
@@ -1372,6 +1372,8 @@
         serverSentenceCache: new Map(),
         serverEpoch: 0,
         serverPending: new Map(),
+        serverObjectUrls: new Set(),
+        serverHighlightLoopId: null,
         voices: [],
         currentVoice: null,
         voicePreferencesLoaded: false,
@@ -1393,6 +1395,10 @@
             SERVER_VOICE_URL: 'https://api.example.com/tts',
             SERVER_VOICE_MAX_CACHE_SIZE: 100,
             SERVER_VOICE_PREFETCH_SENTENCES: 3,
+            REVERB_VOICE_URL: 'http://127.0.0.1:17864/v1/audio/speech',
+            REVERB_MODEL: 'reverb',
+            REVERB_IDLE_MINUTES: 10,
+            REVERB_THREADS: 16,
             NAV_THROTTLE_MS: 20,
             NAV_FOCUS_HOLD_MS: 800,
             NAV_KEYUP_READ_DELAY_MS: 150,
@@ -1695,6 +1701,7 @@
                 () => this.detectContext(),
                 () => this.loadSmartCopySettings(),
                 () => this.loadStartReadSettings(),
+                () => this.loadReverbSettings(),
                 () => this.saveSmartCopySettings(),
                 () => this.waitForPageLoad(),
                 () => this.createUI(),
@@ -1715,6 +1722,59 @@
         storePreferences(key, payload) {
             try { localStorage.setItem(key, JSON.stringify(payload)); }
             catch { diagnostics.log('warn', 'Preference write failed'); }
+        },
+
+        loadReverbSettings() {
+            try {
+                const value = JSON.parse(localStorage.getItem('tts-reverb-settings') || '{}');
+                const idle = [1, 5, 10, 30, 60, 0].includes(value.idleMinutes) ? value.idleMinutes : 10;
+                const threads = [4, 8, 12, 16].includes(value.threads) ? value.threads : 16;
+                this.CONFIG.REVERB_IDLE_MINUTES = idle;
+                this.CONFIG.REVERB_THREADS = threads;
+                this.syncReverbSettingsUI();
+            } catch { /* keep safe defaults */ }
+        },
+
+        saveReverbSettings() {
+            this.storePreferences('tts-reverb-settings', {
+                idleMinutes: this.CONFIG.REVERB_IDLE_MINUTES,
+                threads: this.CONFIG.REVERB_THREADS
+            });
+        },
+
+        isReverbSelected() {
+            return this.isReverbVoice(this.currentVoice?.name);
+        },
+
+        syncReverbSettingsUI() {
+            const panel = document.getElementById('tts-reverb-settings');
+            if (!panel) return;
+            panel.hidden = !this.isReverbSelected();
+            const idle = document.getElementById('tts-reverb-idle');
+            const threads = document.getElementById('tts-reverb-threads');
+            const args = document.getElementById('tts-reverb-args');
+            if (idle) idle.value = String(this.CONFIG.REVERB_IDLE_MINUTES);
+            if (threads) threads.value = String(this.CONFIG.REVERB_THREADS);
+            if (args) args.textContent = `-IdleMinutes ${this.CONFIG.REVERB_IDLE_MINUTES} -Threads ${this.CONFIG.REVERB_THREADS} -ChatGPTOrigins`;
+        },
+
+        async checkReverbLoaded() {
+            const status = document.getElementById('tts-reverb-status');
+            if (status) status.textContent = 'Checking…';
+            try {
+                const response = await fetch('http://127.0.0.1:17864/v1/models', {
+                    method: 'GET', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+                    cache: 'no-store', signal: AbortSignal.timeout(3000)
+                });
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                const payload = await response.json();
+                const model = Array.isArray(payload?.data) && payload.data.find(item =>
+                    item?.id === 'reverb' && item?.family === 'reverb');
+                if (typeof model?.loaded !== 'boolean') throw new Error('Reverb unavailable');
+                if (status) status.textContent = model.loaded ? 'Loaded' : 'Idle (unloaded)';
+            } catch {
+                if (status) status.textContent = 'Unavailable';
+            }
         },
 
         detectContext() {
@@ -3030,10 +3090,19 @@
         },
 
         restoreVoicePreferences() {
-            if (this.voices && this.voices.length > 0 && this.CONFIG.VOICE_PREFERENCES.preferredVoice) {
+            if (this.isReverbVoice(this.CONFIG.VOICE_PREFERENCES.preferredVoice)) {
+                this.currentVoice = {
+                    name: this.CONFIG.VOICE_PREFERENCES.preferredVoice,
+                    voiceURI: 'reverb:' + this.CONFIG.VOICE_PREFERENCES.preferredVoice,
+                    lang: 'en-US', localService: true
+                };
+                this.serverVoiceEnabled = true;
+            } else if (this.voices && this.voices.length > 0 && this.CONFIG.VOICE_PREFERENCES.preferredVoice) {
                 this.currentVoice = this.findVoiceByName(this.CONFIG.VOICE_PREFERENCES.preferredVoice);
+                this.serverVoiceEnabled = false;
             } else if (!this.CONFIG.VOICE_PREFERENCES.preferredVoice) {
                 this.currentVoice = null;
+                this.serverVoiceEnabled = false;
             }
 
             if (Number.isFinite(this.CONFIG.VOICE_PREFERENCES.rate) && this.CONFIG.VOICE_PREFERENCES.rate > 0) {
@@ -3042,6 +3111,7 @@
 
             this.seedDefaultEmojiVoiceMappings();
             this.syncVoiceSettingsUI();
+            this.syncReverbSettingsUI();
         },
 
         applyVoicePreset(preset) {
@@ -3065,19 +3135,49 @@
         },
 
         setVoice(voiceName) {
+            const reverbVoice = this.isReverbVoice(voiceName);
+            if (this.currentVoice?.name !== voiceName && (this.ttsActive || this.continuousReadingActive)) {
+                this.stopTTS(false);
+            }
+            if (reverbVoice || this.serverVoiceEnabled) {
+                if (this.ttsActive || this.continuousReadingActive) this.stopTTS(false);
+                else this.clearServerPlayback();
+            }
             if (!voiceName) {
                 this.currentVoice = null;
+                this.serverVoiceEnabled = false;
                 this.saveVoicePreferences();
                 this.syncVoiceSettingsUI();
+                this.syncReverbSettingsUI();
+                return;
+            }
+
+            if (reverbVoice) {
+                this.currentVoice = {
+                    name: voiceName,
+                    voiceURI: 'reverb:' + voiceName,
+                    lang: 'en-US',
+                    localService: true
+                };
+                this.serverVoiceEnabled = true;
+                this.saveVoicePreferences();
+                this.syncVoiceSettingsUI();
+                this.syncReverbSettingsUI();
                 return;
             }
 
             const voice = this.findVoiceByName(voiceName);
             if (voice) {
                 this.currentVoice = voice;
+                this.serverVoiceEnabled = false;
                 this.saveVoicePreferences();
                 this.syncVoiceSettingsUI();
+                this.syncReverbSettingsUI();
             }
+        },
+
+        isReverbVoice(voiceName) {
+            return voiceName === 'en_female_narrator' || voiceName === 'en_male_narrator_1';
         },
 
         getAvailableVoices() {
@@ -3185,7 +3285,9 @@
                 reason += ' Edge 159 short passage measured ' + measured + '× the 1× speed.';
             }
             this.lastRateLabel = label + ' · ' + requested + '× requested · ' + speed +
-                '. Throughput unmeasured for this reading.' + reason;
+                (server && this.isReverbVoice?.(this.currentVoice?.name)
+                    ? '. Reverb synthesis fixed at 1×; playback and highlighting use approximate audio-clock word timing.'
+                    : '. Throughput unmeasured for this reading.') + reason;
             const info = globalThis.document?.getElementById?.('tts-rate-info');
             if (info) info.textContent = this.lastRateLabel;
         },
@@ -3400,7 +3502,20 @@
             defaultOption.textContent = defaultLabel;
             selectElement.appendChild(defaultOption);
 
-            if (selectedVoiceName && !voices.some(voice => voice.name === selectedVoiceName)) {
+            if (selectElement.id === 'tts-voice-select') {
+                const reverbGroup = document.createElement('optgroup');
+                reverbGroup.label = 'Local Reverb (opt-in)';
+                for (const voiceName of ['en_female_narrator', 'en_male_narrator_1']) {
+                    const option = document.createElement('option');
+                    option.value = voiceName;
+                    option.textContent = voiceName;
+                    reverbGroup.appendChild(option);
+                }
+                selectElement.appendChild(reverbGroup);
+            }
+
+            if (selectedVoiceName && !voices.some(voice => voice.name === selectedVoiceName) &&
+                !this.isReverbVoice(selectedVoiceName)) {
                 const missingOption = document.createElement('option');
                 missingOption.value = selectedVoiceName;
                 missingOption.textContent = `${selectedVoiceName} (unavailable)`;
@@ -5340,23 +5455,88 @@
             for (const pending of this.serverPending.values()) pending.controller.abort();
             this.serverPending.clear();
             this.serverSentenceCache.clear();
+            for (const url of (this.serverObjectUrls || [])) URL.revokeObjectURL(url);
+            this.serverObjectUrls?.clear();
+            if (this.serverHighlightLoopId) cancelAnimationFrame(this.serverHighlightLoopId);
+            this.serverHighlightLoopId = null;
         },
 
         async fetchServerAudio(text, index) {
             const endpoint = this.CONFIG.SERVER_VOICE_URL;
-            if (!this.serverVoiceEnabled || endpoint === 'https://api.example.com/tts') {
+            const reverb = this.currentVoice?.name === 'en_female_narrator' ||
+                this.currentVoice?.name === 'en_male_narrator_1';
+            if (!this.serverVoiceEnabled || (!reverb && endpoint === 'https://api.example.com/tts')) {
                 throw new Error('Server voice unavailable');
             }
             const key = this.serverAudioKey(text, index);
             if (this.serverSentenceCache.has(key)) return this.serverSentenceCache.get(key);
             if (this.serverPending.has(key)) return this.serverPending.get(key).promise;
-            const url = new URL(endpoint);
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 12000);
-            url.searchParams.set('text', this.prepareSpeech(text, this.CONFIG.VOICE_PREFERENCES?.textReplacements).text);
-            url.searchParams.set('index', index);
-            const promise = fetch(url, {signal:controller.signal}).then(async response => {
+            const preparedText = this.prepareSpeech(text, this.CONFIG.VOICE_PREFERENCES?.textReplacements).text;
+            const timer = setTimeout(() => controller.abort(), reverb ? 60000 : 12000);
+            const request = reverb
+                ? fetch(this.CONFIG.REVERB_VOICE_URL, {
+                    method: 'POST',
+                    signal: controller.signal,
+                    redirect: 'error',
+                    credentials: 'omit',
+                    referrerPolicy: 'no-referrer',
+                    cache: 'no-store',
+                    headers: {'Content-Type': 'application/json', 'Accept': 'audio/wav'},
+                    body: JSON.stringify({model: this.CONFIG.REVERB_MODEL, input: preparedText,
+                        voice: this.currentVoice.name, response_format: 'wav', speed: 1})
+                })
+                : (() => {
+                    const url = new URL(endpoint);
+                    url.searchParams.set('text', preparedText);
+                    url.searchParams.set('index', index);
+                    return fetch(url, {signal:controller.signal});
+                })();
+            const promise = request.then(async response => {
                 if (!response.ok) throw new Error('Server speech unavailable');
+                if (reverb) {
+                    const limit = 10 * 1024 * 1024;
+                    const type = response.headers.get('content-type')?.split(';')[0].trim();
+                    const reader = response.body?.getReader();
+                    if (!reader || (type && !/^audio\/(wav|x-wav|wave)$/i.test(type))) throw new Error('Invalid Reverb WAV');
+                    const chunks = [];
+                    let length = 0;
+                    if (Number(response.headers.get('content-length')) > limit) {
+                        await reader.cancel();
+                        throw new Error('Reverb WAV too large');
+                    }
+                    while (true) {
+                        const chunk = await reader.read();
+                        if (chunk.done) break;
+                        length += chunk.value.byteLength;
+                        if (length > limit) {
+                            await reader.cancel();
+                            throw new Error('Reverb WAV too large');
+                        }
+                        chunks.push(chunk.value);
+                    }
+                    const blob = new Blob(chunks, {type:'audio/wav'});
+                    const header = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+                    const ascii = bytes => String.fromCharCode(...bytes);
+                    if (header.length < 12 || ascii(header.slice(0, 4)) !== 'RIFF' || ascii(header.slice(8, 12)) !== 'WAVE') {
+                        throw new Error('Invalid Reverb WAV');
+                    }
+                    const audioUrl = URL.createObjectURL(blob);
+                    this.serverObjectUrls.add(audioUrl);
+                    if (controller.signal.aborted || key !== this.serverAudioKey(text, index)) {
+                        URL.revokeObjectURL(audioUrl);
+                        this.serverObjectUrls.delete(audioUrl);
+                        throw new Error('Stale Reverb audio');
+                    }
+                    if (this.serverSentenceCache.size >= this.CONFIG.SERVER_VOICE_MAX_CACHE_SIZE) {
+                        const old = this.serverSentenceCache.keys().next().value;
+                        const oldUrl = this.serverSentenceCache.get(old);
+                        this.serverSentenceCache.delete(old);
+                        if (this.serverObjectUrls.delete(oldUrl)) URL.revokeObjectURL(oldUrl);
+                    }
+                    this.serverSentenceCache.set(key, audioUrl);
+                    return audioUrl;
+                }
                 const {audioUrl} = await response.json();
                 if (controller.signal.aborted || key !== this.serverAudioKey(text, index) ||
                     typeof audioUrl !== 'string' || !audioUrl.trim()) throw new Error('Invalid server audio');
@@ -5373,11 +5553,11 @@
             return promise;
         },
 
-        async playServerSentence(text, index, onComplete, failures = 0) {
+        async playServerSentence(text, index, onComplete, failures = 0, sourceOffset = null) {
             if (!text || !this.serverVoiceEnabled || !this.continuousReadingActive) return;
             if (this.serverAttempt) this.clearServerPlayback();
             const para = this.paragraphsList[this.currentParagraphIndex];
-            const attempt = {text, index, onComplete, failures, path:location.pathname,
+            const attempt = {text, index, onComplete, failures, sourceOffset, path:location.pathname,
                 element:para?.element, paragraphText:para?.text, paragraphIndex:this.currentParagraphIndex};
             this.serverAttempt = attempt;
             const key = this.serverAudioKey(text, index);
@@ -5413,21 +5593,49 @@
             this.serverRetry = null;
             this.continuousReadingActive = true;
             this.currentParagraphIndex = retry.paragraphIndex;
-            this.playServerSentence(retry.text, retry.index, retry.onComplete, retry.failures);
+            this.playServerSentence(retry.text, retry.index, retry.onComplete, retry.failures, retry.sourceOffset);
         },
 
         playServerAudio(url, attempt) {
             const audio = new Audio(url);
             this.currentServerAudio = audio;
             const requestedRate = this.CONFIG.SPEECH_RATE;
+            const isReverbPlayback = this.currentVoice?.name === 'en_female_narrator' ||
+                this.currentVoice?.name === 'en_male_narrator_1';
+            const playbackRate = Math.min(2.25, Math.max(0.5, Number.isFinite(Number(requestedRate)) ? Number(requestedRate) : 1));
+            if (isReverbPlayback) {
+                audio.defaultPlaybackRate = playbackRate;
+                audio.playbackRate = playbackRate;
+                if ('preservesPitch' in audio) audio.preservesPitch = true;
+                if ('mozPreservesPitch' in audio) audio.mozPreservesPitch = true;
+            }
+            const para = this.paragraphsList[attempt.paragraphIndex];
+            const sentenceOffset = Number.isFinite(attempt.sourceOffset)
+                ? Math.max(0, attempt.sourceOffset)
+                : Math.max(0, (para?.text || '').indexOf(attempt.text));
+            const scheduleHighlight = typeof requestAnimationFrame === 'function'
+                ? requestAnimationFrame.bind(window) : () => null;
+            const updateHighlight = () => {
+                if (this.serverAttempt !== attempt || !this.continuousReadingActive) return;
+                const duration = Number(audio.duration);
+                if (typeof this.highlightWordByCharIndex === 'function' && Number.isFinite(duration) && duration > 0 && Number.isFinite(audio.currentTime)) {
+                    const fraction = Math.max(0, Math.min(1, audio.currentTime / duration));
+                    this.highlightWordByCharIndex(sentenceOffset + Math.floor(attempt.text.length * fraction));
+                }
+                if (!audio.paused && !audio.ended) this.serverHighlightLoopId = scheduleHighlight(updateHighlight);
+            };
             audio.onplay = () => {
                 if (this.serverAttempt !== attempt) return;
-                this.showPlaybackRate(requestedRate, null, null, true);
+                this.showPlaybackRate(requestedRate, isReverbPlayback ? playbackRate : null,
+                    isReverbPlayback ? this.currentVoice : null, true);
                 this.ttsActive = true;
                 this.isPaused = false;
+                updateHighlight();
             };
             audio.onended = () => {
                 if (this.serverAttempt !== attempt || !this.continuousReadingActive) return;
+                if (this.serverHighlightLoopId) cancelAnimationFrame(this.serverHighlightLoopId);
+                this.serverHighlightLoopId = null;
                 this.serverAttempt = this.currentServerAudio = null;
                 this.ttsActive = false;
                 attempt.onComplete?.();
@@ -5459,21 +5667,42 @@
             if (this.pointerLoopId) cancelAnimationFrame(this.pointerLoopId);
             this.updatePointerArrow();
             
-            this.continueServerPlayback(paragraphIndex, 0);
+            let requestedOffset = this.pendingStartCharOffset?.paragraphIndex === paragraphIndex
+                ? this.pendingStartCharOffset.charOffset : 0;
+            if (this.pendingStartWordOffset?.paragraphIndex === paragraphIndex) {
+                const sliced = this.sliceTextByWordOffset(para.text, this.pendingStartWordOffset.wordOffset);
+                requestedOffset = sliced.startCharIndex;
+                this.pendingStartWordOffset = null;
+            }
+            this.pendingStartCharOffset = null;
+            this.continueServerPlayback(paragraphIndex, 0, this.getServerSentences(para.text, requestedOffset));
         },
 
-        continueServerPlayback(paragraphIndex, sentenceIndex) {
+        getServerSentences(text, start = 0) {
+            const result = [];
+            for (const match of text.slice(start).matchAll(/[^.!?]+[.!?]*|[.!?]+/g)) {
+                const raw = match[0];
+                const sentence = raw.trim();
+                if (!sentence) continue;
+                result.push({text: sentence, offset: start + match.index + raw.indexOf(sentence)});
+            }
+            return result;
+        },
+
+        continueServerPlayback(paragraphIndex, sentenceIndex, entries) {
             if (!this.continuousReadingActive || !this.serverVoiceEnabled) return;
             const para = this.paragraphsList[paragraphIndex];
             if (!para) return this.stopTTS(false);
-            const sentences = para.text.match(/[^.!?]+[.!?]*|[.!?]+/g)?.map(s => s.trim()).filter(Boolean) || [];
+            const sentences = entries || this.getServerSentences(para.text);
             if (sentenceIndex < sentences.length) {
-                this.playServerSentence(sentences[sentenceIndex], paragraphIndex + '-' + sentenceIndex,
-                    () => this.continueServerPlayback(paragraphIndex, sentenceIndex + 1));
+                const {text, offset} = sentences[sentenceIndex];
+                this.playServerSentence(text, paragraphIndex + '-' + sentenceIndex,
+                    () => this.continueServerPlayback(paragraphIndex, sentenceIndex + 1, sentences), 0, offset);
                 if (this.CONFIG.SERVER_PRECACHE_ENABLED) {
-                    const limit = Math.min(sentences.length, sentenceIndex + this.CONFIG.SERVER_VOICE_PREFETCH_SENTENCES);
+                    const count = this.currentVoice?.voiceURI?.startsWith('reverb:') ? 2 : this.CONFIG.SERVER_VOICE_PREFETCH_SENTENCES;
+                    const limit = Math.min(sentences.length, sentenceIndex + count);
                     for (let i = sentenceIndex + 1; i < limit; i++) {
-                        this.fetchServerAudio(sentences[i], paragraphIndex + '-' + i).catch(() => {});
+                        this.fetchServerAudio(sentences[i].text, paragraphIndex + '-' + i).catch(() => {});
                     }
                 }
                 return;
@@ -5481,7 +5710,7 @@
 
             // Move to next paragraph
             const nextParagraphIndex = paragraphIndex + 1;
-            if (nextParagraphIndex < this.paragraphsList.length) {
+            if (nextParagraphIndex < this.paragraphsList.length && this.isParagraphInCurrentAutoReadLoop(nextParagraphIndex)) {
                 this.startServerPlaybackFromParagraph(nextParagraphIndex);
             } else {
                 // End of content
@@ -5518,6 +5747,10 @@
                     charOffset: Math.max(0, Math.floor(requestedStartCharIndex))
                 };
                 this.pendingStartWordOffset = null;
+            }
+            if (this.serverVoiceEnabled) {
+                this.startServerPlaybackFromParagraph(index);
+                return;
             }
             this.queueFromIndex(index);
         },
@@ -6287,6 +6520,21 @@
                 <select id="tts-voice-select" style="width:100%; margin-bottom:6px; background: rgba(0,0,0,0.8); color: #fff; border: none; padding: 2px;">
                     <option value="">Default</option>
                 </select>
+                <div id="tts-reverb-settings" hidden style="font-size:11px; border:1px solid rgba(255,255,255,0.18); padding:5px; margin-bottom:6px;">
+                    <div style="font-weight:bold; margin-bottom:3px;">Local Reverb startup</div>
+                    <div style="display:flex; gap:5px; align-items:center;">
+                        <label for="tts-reverb-idle">Idle min</label>
+                        <select id="tts-reverb-idle" style="flex:1; min-width:0;"><option value="1">1</option><option value="5">5</option><option value="10">10</option><option value="30">30</option><option value="60">60</option><option value="0">Keep loaded</option></select>
+                        <label for="tts-reverb-threads">Threads</label>
+                        <select id="tts-reverb-threads" style="flex:1; min-width:0;"><option>4</option><option>8</option><option>12</option><option>16</option></select>
+                    </div>
+                    <div style="margin-top:3px;">Loads on first speech. Restart the server with these options to apply changes.</div>
+                    <code id="tts-reverb-args" style="display:block; white-space:normal; user-select:text;"></code>
+                    <div style="display:flex; gap:5px; align-items:center; margin-top:3px;">
+                        <button id="tts-reverb-check" type="button">Check loaded</button>
+                        <span id="tts-reverb-status" aria-live="polite">Not checked</span>
+                    </div>
+                </div>
 
                 <label style="display:block; margin-bottom:4px;">Emoji voices:</label>
                 <div id="tts-emoji-voice-list" style="display:flex; flex-direction:column; gap:4px; margin-bottom:6px;"></div>
@@ -6410,6 +6658,25 @@
                 this.setVoice(e.target.value);
             });
             voiceSelect.addEventListener('mousedown', e => e.stopPropagation());
+
+            const reverbIdle = document.getElementById('tts-reverb-idle');
+            const reverbThreads = document.getElementById('tts-reverb-threads');
+            const reverbCheck = document.getElementById('tts-reverb-check');
+            const saveReverbSetting = () => {
+                const idle = Number(reverbIdle.value);
+                const threads = Number(reverbThreads.value);
+                if ([1, 5, 10, 30, 60, 0].includes(idle)) this.CONFIG.REVERB_IDLE_MINUTES = idle;
+                if ([4, 8, 12, 16].includes(threads)) this.CONFIG.REVERB_THREADS = threads;
+                this.saveReverbSettings();
+                this.syncReverbSettingsUI();
+            };
+            reverbIdle.addEventListener('change', saveReverbSetting);
+            reverbThreads.addEventListener('change', saveReverbSetting);
+            reverbCheck.addEventListener('click', () => this.checkReverbLoaded());
+            reverbIdle.addEventListener('mousedown', e => e.stopPropagation());
+            reverbThreads.addEventListener('mousedown', e => e.stopPropagation());
+            reverbCheck.addEventListener('mousedown', e => e.stopPropagation());
+            this.syncReverbSettingsUI();
 
             const addEmojiVoiceButton = document.getElementById('tts-add-emoji-voice');
             addEmojiVoiceButton.addEventListener('click', () => this.addEmojiVoiceMapping());

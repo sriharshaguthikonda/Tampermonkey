@@ -220,7 +220,7 @@ async function untilAborted(signal, work) {
 
 // Resolve an opaque handle only for the profile that explicitly selected it.
 // The message cannot supply a destination, request template or credentials.
-async function synthesizeConfigured(request, voiceId, text, speed, signal) {
+async function synthesizeConfigured(request, voiceId, text, speed, signal, extendTimeout) {
     if (!request.sourceUrl || !text) throw new Error('Missing speech source.');
     const profile = getProfileFromUrl(request.sourceUrl);
     const saved = await untilAborted(signal, () => chrome.storage.sync.get(SETTINGS_STORAGE_KEY));
@@ -228,12 +228,15 @@ async function synthesizeConfigured(request, voiceId, text, speed, signal) {
         throw new Error('Select this server voice for the current site first.');
     }
     const {record, voice} = await untilAborted(signal, () => TTSServers.resolve(voiceId));
+    const reverb = record.preset === 'reverb';
+    if (reverb) { TTSServers.validate(record); extendTimeout(); }
     const started = performance.now();
-    const audio = await untilAborted(signal, () => TTSServers.speak(record, voice, text, speed, signal));
+    const audio = await untilAborted(signal, () => TTSServers.speak(record, voice, text, reverb ? 1 : speed, signal));
     if (signal.aborted) throw new Error('Synthesis cancelled');
     return {
         pcmBase64: bytesToBase64(audio.bytes), encoded: audio.encoded, sampleRate: audio.sampleRate,
-        audioLength: audio.bytes.length, submittedSpeed: /"\$(speed|lengthScale)"/.test(record.template) ? speed : null,
+        audioLength: audio.bytes.length, submittedSpeed: reverb ? 1 : (/"\$(speed|lengthScale)"/.test(record.template) ? speed : null),
+        ...(reverb ? {reverb:true} : {}),
         timing: {totalMs: Math.round(performance.now() - started)}
     };
 }
@@ -249,7 +252,7 @@ async function synthesizeServerTts(request) {
     const speed = clampServerSpeed(request?.speed);
     const format = 'pcm_24k_16bit';
     const abortController = new AbortController();
-    const timeoutId = setTimeout(() => abortController.abort(), SERVER_TTS_TIMEOUT_MS);
+    let timeoutId = setTimeout(() => abortController.abort(), SERVER_TTS_TIMEOUT_MS);
     const startedAt = performance.now();
     registerServerRequest(requestId, ownerTabId, abortController, voiceId);
     
@@ -259,7 +262,10 @@ async function synthesizeServerTts(request) {
         if (abortController.signal.aborted) throw new Error('Synthesis aborted');
         // Custom servers use only the tab's session cache, never a cross-tab cache.
         if (voiceId?.startsWith('custom/')) {
-            return await synthesizeConfigured(request, voiceId, text, speed, abortController.signal);
+            return await synthesizeConfigured(request, voiceId, text, speed, abortController.signal, () => {
+                clearTimeout(timeoutId);
+                timeoutId = setTimeout(() => abortController.abort(), 60000);
+            });
         }
         const cacheKey = getPrefetchCacheKey(text, voiceId, speed, baseUrl);
         const cachedData = getPrefetchCache(cacheKey);

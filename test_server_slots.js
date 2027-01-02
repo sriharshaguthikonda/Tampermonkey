@@ -8,11 +8,12 @@ const src = fs.readFileSync(SRC, 'utf8');
 const cut = src.indexOf('const BASE_DEFAULT_SETTINGS');
 assert.ok(cut > 0);
 const timers = new Set();
+const timerDelays = new Map();
 const calls = [];
 const sandbox = {
   console: { debug() {}, log() {}, warn() {}, error() {} }, URL, AbortController,
-  setTimeout(fn) { timers.add(fn); return fn; },
-  clearTimeout(fn) { assert.ok(timers.delete(fn), 'timer cleared exactly once'); },
+  setTimeout(fn, delay) { timers.add(fn); timerDelays.set(fn, delay); return fn; },
+  clearTimeout(fn) { assert.ok(timers.delete(fn), 'timer cleared exactly once'); timerDelays.delete(fn); },
   performance: { now: () => Date.now() }, btoa: (s) => Buffer.from(s, 'binary').toString('base64'), importScripts() {},
   chrome: { storage: { local: { get: (k, cb) => cb({}), set: (v, cb) => cb && cb() }, session: { setAccessLevel: () => Promise.resolve() } } },
   fetch: (url, opts) => new Promise((resolve, reject) => {
@@ -125,6 +126,28 @@ async function main() {
   await flush();
   assert.equal(calls.length,before);
   expectState(0, 0, 0, 15, 15);
+  sandbox.chrome.storage.sync.get = async () => ({settingsByProfile:{local:{voiceUri:'server:custom/fixture/0'}}});
+  let spoken;
+  sandbox.TTSServers = {
+    resolve:async () => ({record:{preset:'reverb',template:'{}'},voice:'speaker'}),
+    validate:() => {},
+    speak:async (record, voice, text, speed) => { spoken = {record, voice, text, speed, deadline:[...timerDelays.values()][0]}; return {bytes:new Uint8Array([1,2]),encoded:true}; }
+  };
+  const reverb = await api.synthesizeServerTts({text:'hello', sourceUrl:'http://localhost/',
+    requestId:'reverb', voiceId:'custom/fixture/0', speed:3});
+  assert.equal(spoken.speed,1);
+  assert.equal(spoken.deadline,60000);
+  assert.equal(reverb.reverb,true);
+  assert.equal(reverb.submittedSpeed,1);
+  assert.equal(timers.size,0);
+  sandbox.TTSServers.resolve = async () => ({record:{preset:'openai',template:'{"speed":"$speed"}'},voice:'speaker'});
+  const other = await api.synthesizeServerTts({text:'hello', sourceUrl:'http://localhost/',
+    requestId:'other', voiceId:'custom/fixture/0', speed:3});
+  assert.equal(spoken.speed,2);
+  assert.equal(spoken.deadline,12000);
+  assert.equal(other.submittedSpeed,2);
+  assert.equal(other.reverb,undefined);
+  assert.equal(timers.size,0);
 }
 const guard = setTimeout(() => { console.error('FAIL: stalled — slot capacity never recovered (bounded 8000ms)'); process.exit(1); }, 8000);
 Promise.resolve().then(main).then(() => { clearTimeout(guard); console.log('PASS: server synthesis slots'); })

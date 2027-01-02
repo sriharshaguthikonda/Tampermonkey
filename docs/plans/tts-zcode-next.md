@@ -1,6 +1,6 @@
 # Z Code work plan for the TTS reader
 
-2 January 2027 · [Reverb and Ava trial plan](tts-reverb.md) and [prior art](../Research/tts-speed-ava/reverb.md). Both implementation decisions are deferred. Preserve the existing Ava path and the separate listening work for #35.
+2 January 2027 · Edge 1.51 and userscript 3.34 implement optional Reverb playback under `windows-reader-v2` (**ADAPT**). Edge verified visible word progression on both CPU voices across restart. The userscript trial used synthetic HTTPS. Keep the Ava default and the separate listening work for #35. Voice matching remains deferred under `local-reference-v1` (**DEFER**). [Setup and checks](tts-reverb.md) · [Prior art](../Research/tts-speed-ava/reverb.md)
 
 29 December 2026 · [Server setup, architecture and acceptance](tts-server-options.md) takes priority. The owner confirmed Pastest works. Preserve the local matches. Open issues at intake are #19, #20, #21 and #35.
 

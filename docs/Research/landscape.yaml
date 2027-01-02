@@ -209,8 +209,8 @@ candidates:
     url: https://raw.githubusercontent.com/0xShug0/audio.cpp/v0.9.9/src/community_models/reverb/session.cpp
     http_status: 200
     licence: Apache-2.0 code, CC BY-NC 4.0 Reverb weights, separate Higgs Audio 2 Community License for the tokenizer
-    verified: source
-    evidence: Validates the preset or reference transcript and caches the reference in memory. Test Windows package support first.
+    verified: live
+    evidence: Windows CPU package produced two distinct stock WAVs and rejected an unknown ID. Source validates reference transcripts and caches the reference in memory.
     last_checked: 2027-01-02
     recheck_after: 2027-02-01
   - id: llama-cpp-reverb-130
@@ -281,22 +281,34 @@ candidates:
 gate_runs:
   - project: github.com/sriharshaguthikonda/Tampermonkey
     capability: reverb-tts
-    scope: windows-reader-v1
-    verdict: DEFER
+    scope: windows-reader-v2
+    verdict: ADAPT
     date: 2027-01-02
     recheck_after: 2027-02-01
     question: Does Reverb require a new provider in the Windows reader?
-    answer: Try audio.cpp with the existing Edge profile first. Verify real site reading, restart and cancellation before proposing changes or a userscript port.
+    answer: Adapt the tested OpenAI-compatible path with loopback defaults, stock voice IDs, pitch-preserving playback above 2x and audio-clock highlighting. Preserve the existing synthesis guards. Verify Edge first and port to the userscript.
     paths:
       - edge-extension/server-profiles.js
       - edge-extension/server-options.js
+      - edge-extension/options.html
+      - edge-extension/manifest.json
+      - edge-extension/README.md
       - edge-extension/background.js
+      - edge-extension/modules/30-media-boost.js
       - edge-extension/modules/35-server-tts.js
       - edge-extension/modules/40-voice.js
+      - edge-extension/modules/70-auto-read.js
+      - edge-extension/modules/80-flow.js
+      - edge-extension/modules/15-playback-lock.js
+      - test_local_voice_speed.js
+      - test_userscript_server.js
+      - test_reverb_playback.js
       - test_server_profiles.js
       - test_server_playback.js
       - test_server_slots.js
       - native-host/test-server-options.cjs
+      - native-host/start-reverb.ps1
+      - native-host/test-userscript-reverb.cjs
       - Tampermonkey_scripts/ChatGPT Universal TTS Reader with Precision Navigation & Highlighting.js
     surfaces: [github-repos, github-code, github-issues, github-prs, forks, npm, pypi, crates.io, mcp-registry, hacker-news, patent-workflow, vendor-docs]
     vocabulary: [Reverb TTS, GGUF speech server, OpenAI audio speech, read aloud, LM Studio]

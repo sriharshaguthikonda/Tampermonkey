@@ -178,6 +178,22 @@ To force logs on:
 localStorage.setItem('chatgptTtsDebug', 'true');
 ```
 
+## Local Reverb speech
+
+In PowerShell 7, run the following from the repository root. The launcher verifies the pinned Windows CPU runtime and model and starts a loopback server on port 17864. It leaves an occupied port alone. No API key or automatic startup is involved.
+
+```powershell
+pwsh -File .\native-host\start-reverb.ps1 -Install
+```
+
+Omit `-Install` on subsequent starts. Add `-ChatGPTOrigins` if using the userscript. This allows requests from `https://chatgpt.com` and `https://chat.openai.com`. A browser may also ask you to allow local network access.
+
+In **Options → TTS servers**, select **Reverb (local)**, test and save it. Choose its voice under **Voice & audio** for the desired site. Set 2.3× or higher for 2.25× pitch-preserving playback. The browser estimates word highlights using the audio clock. Synthesis runs at normal speech speed. CPU generation can leave gaps between sentences. Spell out important numbers and symbols to reduce pronunciation errors. See [the local tests](../docs/plans/tts-reverb.md).
+
+**Reverb startup and memory** shows a command for the next manual launch. The default is 16 CPU threads. The first speech request loads the model. After 10 idle minutes the model unloads and the server stays available. Choose a shorter delay to free RAM sooner or **Keep loaded** to skip idle unloading. **Check model on port 17864** reads the local model status without sending text. Changing a startup choice does not reconfigure a running server.
+
+To stop the server, use Windows Task Manager to end `audiocpp_server.exe` after confirming its PID matches the launcher output. The model weights are CC BY-NC 4.0. Check the separate [Higgs codec terms](https://huggingface.co/bosonai/higgs-audio-v2-tokenizer) before use.
+
 ## Building for Distribution
 
 To create a package for the Edge Add-ons store:

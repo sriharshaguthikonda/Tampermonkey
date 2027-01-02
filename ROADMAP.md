@@ -41,7 +41,7 @@ Verification:
 
 ## TTS playback: shared reading, streaming and speed
 
-**2 January 2027 · Planning.** [Reverb and the Ava comparison](docs/plans/tts-reverb.md) starts with the existing Edge server profile. The [prior art](docs/Research/tts-speed-ava/reverb.md) covers Windows runtimes, the phone workflow, reference reuse and cost. Live playback and listening are pending.
+**2 January 2027 · Edge 1.51 and userscript 3.34.** Optional local Reverb uses 1× synthesis and pitch-preserving playback up to 2.25×. Both narrators showed visible word progression in Edge across restart. The userscript passed a synthetic HTTPS permission and reading trial. Installed-site verification and Ava listening remain open. [Setup and checks](docs/plans/tts-reverb.md) · [Research](docs/Research/tts-speed-ava/reverb.md)
 
 **29 December 2026 · Extension 1.50.** [Add or test a server in Options](edge-extension/README.md#add-a-tts-server-in-options). Eight presets include custom JSON POST. The [plan and checks](docs/plans/tts-server-options.md) cover the local database, explicit per-site selection, existing loopback route and live Piper test. Userscript 3.33 and the Windows helper protocol stay unchanged.
 

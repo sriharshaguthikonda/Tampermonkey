@@ -71,6 +71,19 @@ async function contracts() {
     assert.equal(calls.length,3,'never follow an audio URL');
     await say(make('phonon'));
     assert.deepEqual(calls.at(-1).body,{input:text,voice:'voice',response_format:'wav'});
+    const reverb = make('reverb', {url:S.presets.reverb.defaultUrl, auth:'none', key:'',
+        voices:['en_female_narrator','en_male_narrator_1']});
+    assert.equal(reverb.list, '');
+    S.validate(reverb);
+    const body = S.body(reverb.template, {text, model:reverb.model, voice:reverb.voices[0], speed:3});
+    assert.deepEqual(body, {model:'reverb', input:text, voice:'en_female_narrator', speed:1, response_format:'wav'});
+    for (const overrides of [
+        {url:'https://speech.example/v1/audio/speech'}, {url:'http://localhost.test/v1/audio/speech'},
+        {url:'http://user:pass@localhost/v1/audio/speech'}, {auth:'bearer',key:'secret'},
+        {template:JSON.stringify({...S.presets.reverb.body,speed:'$speed'})},
+        {template:JSON.stringify({...S.presets.reverb.body,response_format:'mp3'})}, {format:'pcm'}
+    ]) assert.throws(() => S.validate({...reverb,...overrides}));
+    assert.throws(() => S.validate(reverb, true), /voice path/);
     await say(make('kokoro'));
     assert.deepEqual(calls.at(-1).body,{input:text,model:'kokoro',voice:'voice',speed:2,response_format:'wav'});
     await say(make('piper'));

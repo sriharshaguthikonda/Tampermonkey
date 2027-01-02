@@ -1478,7 +1478,7 @@
             this.clearServerWordHighlightTimers();
             this.logPlaybackGuardEvent('server-audio-stop', {
                 hasContext: Boolean(this.serverAudioContext),
-                hasSource: Boolean(this.serverCurrentSource)
+                hasSource: Boolean(this.serverCurrentSource || this.serverReverbAudio)
             });
             this.stopCurrentServerSource();
             this.cancelScheduledNext();  // Cancel any look-ahead scheduled source
@@ -1574,6 +1574,10 @@
                 });
             }
 
+            if (this.isReverbServerResponse(response)) {
+                const wav = new Blob([this.base64ToUint8Array(response.pcmBase64)], { type: 'audio/wav' });
+                return { wav, audioLength: response.audioLength };
+            }
             const audioBuffer = await this.decodeServerAudio(response);
             if (state.playbackSessionId !== this.playbackSessionId) {
                 throw new Error('Stale server audio');
@@ -1781,17 +1785,66 @@
 
             let phase = 'fetch';
             let source;
+            const started = () => {
+                this.serverFailures = 0;
+                this.setServerDegraded(false);
+                this.channel?.audio('start','server');
+                this.logPlaybackGuardEvent('server-sentence-source-start', {
+                    paragraphIndex: state.paragraphIndex, sentenceIndex,
+                    handoffMs: Math.round(performance.now() - startTime)
+                });
+            };
+            const complete = () => {
+                this.channel?.audio('end','server');
+                const following = state.sentences[sentenceIndex + 1];
+                if (this.coordinated?.() && following &&
+                    this.channel.boundary(state.paragraphIndex, following.startOffset)) return;
+                this.ttsActive = false;
+                this.currentUtteranceStartOffset = 0;
+                this.lastUtteranceEndTime = performance.now();
+                if (!this.scheduledNextSource) this.playServerSentence(state, sentenceIndex + 1);
+            };
             try {
                 const pending = this.getOrPrepareServerSentenceAudioElement(state, sentenceIndex);
-                this.primeNextServerSentence(state, sentenceIndex);
+                const deferLookahead = state.reverb || (state.deferLookahead ?? this.deferServerLookahead());
+                if (!deferLookahead) this.primeNextServerSentence(state, sentenceIndex);
                 const prepared = await pending;
                 if (!current()) return;
-                if (sentenceIndex === 0) await this.waitForNextServerSentenceReady(state, sentenceIndex);
+                const wav = prepared?.payload?.wav;
+                if (!wav && deferLookahead) {
+                    state.deferLookahead = false;
+                    this.primeNextServerSentence(state, sentenceIndex);
+                    if (sentenceIndex === 0 && !this.replyStream) {
+                        this._prefetchNextParagraphSentences(state.paragraphIndex, state.playbackSessionId);
+                    }
+                }
+                if (!wav && sentenceIndex === 0) await this.waitForNextServerSentenceReady(state, sentenceIndex);
                 if (!current()) return;
-                this.serverPreparedAudioElements.delete(this.getServerSentenceCacheKey(state, sentenceIndex));
+                const key = this.getServerSentenceCacheKey(state, sentenceIndex);
+                this.serverPreparedAudioElements.delete(key);
                 this.stopCurrentServerSource();
                 this.cancelScheduledNext();
 
+                if (wav) {
+                    state.reverb = true;
+                    this.serverSentenceAudioCache.delete(key);
+                    phase = 'start';
+                    await this.playReverbServerAudio(wav, {
+                        current, ended: complete, sentence,
+                        started: () => {
+                            started();
+                            if (!this.CONFIG.SERVER_PRECACHE_MODE) return;
+                            const nextIndex = sentenceIndex + 1;
+                            if (nextIndex < state.sentences.length) {
+                                this.getOrFetchServerSentenceAudio(state, nextIndex).catch(() => {});
+                            } else if (!this.replyStream) {
+                                this._prefetchNextParagraphSentences(state.paragraphIndex, state.playbackSessionId, 1);
+                            }
+                        },
+                        failed: () => this.failServerSentence(state, sentenceIndex, 'media')
+                    });
+                    return;
+                }
                 phase = 'payload';
                 const buffer = prepared?.audioBuffer || prepared?.payload?.audioBuffer;
                 if (!prepared?.payload || !buffer) throw new Error('Missing server audio');
@@ -1812,14 +1865,7 @@
                 source.onended = () => {
                     if (!current() || source !== this.serverCurrentSource) return;
                     this.serverCurrentSource = null;
-                    this.channel?.audio('end','server');
-                    const following = state.sentences[sentenceIndex + 1];
-                    if (this.coordinated?.() && following &&
-                        this.channel.boundary(state.paragraphIndex, following.startOffset)) return;
-                    this.ttsActive = false;
-                    this.currentUtteranceStartOffset = 0;
-                    this.lastUtteranceEndTime = performance.now();
-                    if (!this.scheduledNextSource) this.playServerSentence(state, sentenceIndex + 1);
+                    complete();
                 };
                 this.serverPlaybackStartTime = context.currentTime;
                 source.start(0);
@@ -1830,13 +1876,7 @@
                 return;
             }
 
-            this.serverFailures = 0;
-            this.setServerDegraded(false);
-            this.channel?.audio('start','server');
-            this.logPlaybackGuardEvent('server-sentence-source-start', {
-                paragraphIndex: state.paragraphIndex, sentenceIndex,
-                handoffMs: Math.round(performance.now() - startTime)
-            });
+            started();
             this.scheduleServerWordHighlights(sentence.text, sentence.startOffset, source.buffer.duration * 1000);
             this.scheduleNextSentence(state, sentenceIndex + 1, source.buffer.duration);
         },
@@ -1915,7 +1955,8 @@
                 playbackSessionId: this.playbackSessionId,
                 paragraphIndex: index,
                 sentences,
-                sentenceIndex: 0
+                sentenceIndex: 0,
+                deferLookahead: this.deferServerLookahead()
             };
             this.serverPlaybackState = state;
             
@@ -1923,7 +1964,9 @@
             this.playServerSentence(state, 0);
 
             // Prefetch next paragraph's sentences in background while current plays
-            if (!this.replyStream) this._prefetchNextParagraphSentences(index, state.playbackSessionId);
+            if (!this.replyStream && !state.deferLookahead) {
+                this._prefetchNextParagraphSentences(index, state.playbackSessionId);
+            }
         },
 
         onServerParagraphComplete(state) {
@@ -1970,7 +2013,7 @@
             this.startServerPlaybackFromParagraph(nextIndex, {});
         },
 
-        _prefetchNextParagraphSentences(currentIndex, sessionId) {
+        _prefetchNextParagraphSentences(currentIndex, sessionId, limit = 3) {
             if (!this.canLookAheadOnServer()) return;
             const nextIndex = currentIndex + 1;
             if (nextIndex >= this.paragraphsList.length) return;
@@ -1991,7 +2034,7 @@
 
             // Stagger prefetch requests by 150ms each to avoid hammering GPU
             // Sentence 0 starts immediately, sentence 1 after 150ms, etc.
-            const maxPrefetch = Math.min(3, sentences.length);
+            const maxPrefetch = Math.min(limit, sentences.length);
             for (let i = 0; i < maxPrefetch; i++) {
                 setTimeout(() => {
                     if (this.playbackSessionId !== sessionId || !this.canLookAheadOnServer()) return;
@@ -2077,6 +2120,29 @@
                 });
                 this.ttsActive = false;
                 failed();
+                return;
+            }
+
+            if (this.isReverbServerResponse(response)) {
+                const current = () => this.playbackSessionId === sessionId;
+                const ended = () => {
+                    this.channel?.audio('end','server');
+                    this.ttsActive = false;
+                    if (onComplete && this.continuousReadingActive) onComplete();
+                    else this.stopTTS(false);
+                };
+                const fail = () => {
+                    this.ttsActive = false;
+                    failed();
+                };
+                try {
+                    const wav = new Blob([this.base64ToUint8Array(response.pcmBase64)], { type: 'audio/wav' });
+                    await this.playReverbServerAudio(wav, {
+                        current, ended, failed: fail, started: () => this.channel?.audio('start','server')
+                    });
+                } catch (_error) {
+                    if (current()) fail();
+                }
                 return;
             }
 
